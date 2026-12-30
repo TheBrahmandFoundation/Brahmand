@@ -29,6 +29,8 @@ pub enum UniverseOverlay {
     ExoplanetLabM2,
     DeepTimeM4,
     EarthMaterialsLabM5,
+    Settings,
+    WhatsNew,
 }
 
 /// Precomputed real-catalog telemetry & live solver results displayed in M2–M5 workbenches.

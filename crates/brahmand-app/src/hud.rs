@@ -4,16 +4,20 @@
 use egui::{Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, RichText, Stroke};
 
 use brahmand_kernel::{
-    AU_METERS, CURATED_WORLD_OBSERVER_PRESETS, EARTH_SIDEREAL_OMEGA_RAD_S, Epoch, ExoplanetRecord,
-    GroundedOmniverseBrief, LiveObserverLocation, LiveSkySnapshot, MAJOR_SOLAR_SYSTEM_BODIES,
-    NAIF_EARTH, NAIF_SUN, NeoCloseApproachRecord, RenderFrameSnapshot, SatelliteOmmRecord,
-    SimulationMode, SubSolarPoint, SurfaceGravityProfile, TwilightPhase,
+    AU_METERS, BackupDestinationKind, CURATED_WORLD_OBSERVER_PRESETS, EARTH_SIDEREAL_OMEGA_RAD_S,
+    Epoch, ExoplanetRecord, FirstRunStep, GroundedOmniverseBrief, LiveObserverLocation,
+    LiveSkySnapshot, MAJOR_SOLAR_SYSTEM_BODIES, NAIF_EARTH, NAIF_SUN, NeoCloseApproachRecord,
+    RenderFrameSnapshot, SatelliteOmmRecord, SimulationMode, StartupGateState, SubSolarPoint,
+    SurfaceGravityProfile, TwilightPhase,
 };
 use brahmand_render::{CameraMode, ScreenProjection, UniverseCamera};
 
 use crate::labs_hud::{
     CosmicScaleTab, OmniverseLabsData, UniverseOverlay, draw_deep_time_modal,
     draw_earth_materials_lab_modal, draw_exoplanet_lab_modal,
+};
+use crate::onboarding_hud::{
+    OnboardingUiState, draw_first_run_overlay, draw_settings_overlay, draw_whats_new_overlay,
 };
 
 /// Dual Spatial Glassmorphism v3 theme tokens (`D01` Dark Space Glass & `D02` Light Frosted Glass).
@@ -109,6 +113,17 @@ pub enum HudCommand {
     JumpDeepTimeYear(f64),
     SelectFemMaterial(usize),
     AskAvaQuery(String),
+    // Wave 33 Visual-First Onboarding, WhatsApp-Style PQC Backup, What's New & Settings
+    SetFirstRunStep(FirstRunStep),
+    ToggleTermsExpanded,
+    SelectBackupDestination(BackupDestinationKind),
+    CompleteFirstRunOnboarding,
+    AcknowledgeWhatsNew,
+    RunBackupNow,
+    OpenSettings,
+    OpenWhatsNewFromSettings,
+    ReplayFirstRunWelcome,
+    CloseSettingsOrWhatsNew,
 }
 
 /// Complete state passed into `draw_spatial_hud` every frame.
@@ -153,6 +168,7 @@ pub struct HudState<'a> {
     pub labs: &'a OmniverseLabsData,
     pub memkernel_brief: Option<&'a GroundedOmniverseBrief>,
     pub memkernel_guard_status: &'a str,
+    pub onboarding: &'a mut OnboardingUiState,
 }
 
 /// Load cross-platform native OS fonts once (Apple SF Pro / SF Mono on macOS; DejaVu/Liberation/Segoe fallback).
@@ -243,6 +259,28 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
     let pal = palette_for(state.theme);
     let screen_rect = ctx.content_rect();
     let sage_space = Color32::from_rgb(0x7F, 0xD9, 0x6B);
+
+    // 0. Zero-Flash 3-State Startup Gate (Wave 33):
+    //    FirstRun (persistent — NEVER auto-dismisses) -> UpdateWhatsNew (once per version) -> Ready.
+    //    The live 1:1 photorealistic Earth & Solar System always render behind the calm glass card!
+    match state.onboarding.startup_gate {
+        StartupGateState::FirstRun => {
+            draw_first_run_overlay(
+                ctx,
+                state.theme,
+                &pal,
+                screen_rect,
+                state.onboarding,
+                &mut cmds,
+            );
+            return cmds;
+        }
+        StartupGateState::UpdateWhatsNew => {
+            draw_whats_new_overlay(ctx, state.theme, &pal, screen_rect, false, &mut cmds);
+            return cmds;
+        }
+        StartupGateState::Ready => {}
+    }
 
     // 1. Background Layer: True 1:1 Scientific Pinpoints & Hairline Target Reticles
     //    Only draws a sub-pixel magnitude pinpoint & crisp hairline reticle when a body's true
@@ -546,6 +584,20 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                         .clicked()
                     {
                         cmds.push(HudCommand::ToggleMemKernelInspector);
+                    }
+                    let settings_on = matches!(
+                        state.active_overlay,
+                        UniverseOverlay::Settings | UniverseOverlay::WhatsNew
+                    );
+                    if ui
+                        .selectable_label(settings_on, pill_text("Settings", settings_on))
+                        .clicked()
+                    {
+                        if settings_on {
+                            cmds.push(HudCommand::CloseSettingsOrWhatsNew);
+                        } else {
+                            cmds.push(HudCommand::OpenSettings);
+                        }
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1235,6 +1287,19 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
             UniverseOverlay::EarthMaterialsLabM5 => {
                 draw_earth_materials_lab_modal(ctx, state.theme, &pal, screen_rect, state.labs, &mut cmds);
             }
+            UniverseOverlay::Settings => {
+                draw_settings_overlay(
+                    ctx,
+                    state.theme,
+                    &pal,
+                    screen_rect,
+                    state.onboarding,
+                    &mut cmds,
+                );
+            }
+            UniverseOverlay::WhatsNew => {
+                draw_whats_new_overlay(ctx, state.theme, &pal, screen_rect, true, &mut cmds);
+            }
             UniverseOverlay::None | UniverseOverlay::MemKernelF03 => {}
         }
     }
@@ -1311,7 +1376,7 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new("L: My Location · N: Live Now · S: Live Sky · T: Theme · M: MemKernel")
+                            RichText::new("L: My Location · N: Live Now · S: Live Sky · T: Theme · M: MemKernel · ,: Settings")
                                 .size(10.0)
                                 .color(pal.txt_muted),
                         );

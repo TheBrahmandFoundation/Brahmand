@@ -9,6 +9,7 @@
 
 mod hud;
 mod labs_hud;
+mod onboarding_hud;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,27 +24,29 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use brahmand_kernel::{
-    AU_METERS, AberrationMode, BlsConfig, CURATED_WORLD_OBSERVER_PRESETS, CantileverFemConfig,
-    DeepSkyKind, Duration, Epoch, ExoplanetRecord, ExtragalacticObject, ForceConfig,
-    GaiaStarRecord, GroundedOmniverseBrief, J2000_JD, JULIAN_YEAR_DAYS, LanguageTrack,
-    LiveObserverLocation, LiveSkySnapshot, LocationProvider, LocationSource,
-    MAJOR_SOLAR_SYSTEM_BODIES, NAIF_EARTH, NAIF_JUPITER_BARYCENTER, NAIF_MARS_BARYCENTER,
-    NAIF_MERCURY_BARYCENTER, NAIF_MOON, NAIF_NEPTUNE_BARYCENTER, NAIF_PLUTO_BARYCENTER,
-    NAIF_SATURN_BARYCENTER, NAIF_SSB, NAIF_SUN, NAIF_URANUS_BARYCENTER, NAIF_VENUS_BARYCENTER,
-    NIST_MATERIALS, NeoCloseApproachRecord, ObserverLocation, OfficialDatasetManifest,
-    OmniverseKernel, OmniverseTelemetryContext, OpenNgcObject, PolicyImpactScenario,
-    RenderFrameSnapshot, SUN_GALACTIC_Z0_KPC, SUN_GALACTOCENTRIC_R0_KPC, SatelliteOmmRecord,
-    SbdbAsteroidRecord, SystemLocationProvider, TwilightPhase, clear_manual_override,
-    compute_habitable_zone_au, compute_live_sky, compute_precession_nutation,
-    dandi_route_geodesic_km, default_m1_dataset_manifest, galactic_vec_to_icrs,
-    load_cosmicflows_csv, load_gaia_dr3_csv, load_jpl_sbdb_json, load_nasa_exoplanets_full,
-    load_natural_earth_coastlines, load_natural_earth_places, load_openngc_csv,
-    load_real_transit_lightcurve_csv, load_tess_toi_catalog, local_sidereal_time_hours,
+    AU_METERS, AberrationMode, BRAHMAND_APP_VERSION, BackupDestinationKind, BlsConfig,
+    CURATED_WORLD_OBSERVER_PRESETS, CantileverFemConfig, DeepSkyKind, Duration, Epoch,
+    ExoplanetRecord, ExtragalacticObject, FirstRunStep, ForceConfig, GaiaStarRecord,
+    GroundedOmniverseBrief, J2000_JD, JULIAN_YEAR_DAYS, LanguageTrack, LiveObserverLocation,
+    LiveSkySnapshot, LocationProvider, LocationSource, MAJOR_SOLAR_SYSTEM_BODIES, NAIF_EARTH,
+    NAIF_JUPITER_BARYCENTER, NAIF_MARS_BARYCENTER, NAIF_MERCURY_BARYCENTER, NAIF_MOON,
+    NAIF_NEPTUNE_BARYCENTER, NAIF_PLUTO_BARYCENTER, NAIF_SATURN_BARYCENTER, NAIF_SSB, NAIF_SUN,
+    NAIF_URANUS_BARYCENTER, NAIF_VENUS_BARYCENTER, NIST_MATERIALS, NeoCloseApproachRecord,
+    ObserverLocation, OfficialDatasetManifest, OmniverseKernel, OmniverseTelemetryContext,
+    OpenNgcObject, PolicyImpactScenario, RenderFrameSnapshot, SUN_GALACTIC_Z0_KPC,
+    SUN_GALACTOCENTRIC_R0_KPC, SatelliteOmmRecord, SbdbAsteroidRecord, StartupGateState,
+    SystemLocationProvider, TwilightPhase, clear_manual_override, compute_habitable_zone_au,
+    compute_live_sky, compute_precession_nutation, dandi_route_geodesic_km,
+    default_m1_dataset_manifest, galactic_vec_to_icrs, load_cosmicflows_csv, load_gaia_dr3_csv,
+    load_jpl_sbdb_json, load_nasa_exoplanets_full, load_natural_earth_coastlines,
+    load_natural_earth_places, load_openngc_csv, load_real_transit_lightcurve_csv,
+    load_tess_toi_catalog, load_user_preferences, local_sidereal_time_hours,
     milky_way_circular_velocity_km_s, parse_celestrak_omm_json, parse_exoplanet_tap_json,
     parse_jpl_cad_json, parse_platform_location_json, planck2018_distances,
     planck2018_universe_age_gyr, read_cached_feed_file, run_bls_periodogram,
-    rv_minimum_mass_earth, s2_cell_id_from_lat_lon, save_manual_override, simulate_policy_impact,
-    solve_cantilever_beam_fem, sub_solar_point_deg,
+    rv_minimum_mass_earth, s2_cell_id_from_lat_lon, save_manual_override, save_user_preferences,
+    simulate_policy_impact, solve_cantilever_beam_fem, sub_solar_point_deg,
+    write_encrypted_backup_to_destination,
 };
 use brahmand_render::{
     BrahmandRenderer, CameraMode, CosmicSceneMode, OrbitPolyline, RenderSceneInput, UniverseCamera,
@@ -54,6 +57,7 @@ use crate::hud::{
     install_native_os_fonts,
 };
 use crate::labs_hud::{CosmicScaleTab, OmniverseLabsData, UniverseOverlay};
+use crate::onboarding_hud::OnboardingUiState;
 
 fn resolve_data_root() -> PathBuf {
     if let Ok(p) = std::env::var("BRAHMAND_DATA_ROOT") {
@@ -764,6 +768,7 @@ async fn run_realtime_earth_ephemeris_captures(out_dir: &Path) {
             )),
             ..Default::default()
         };
+        let mut headless_onboarding = OnboardingUiState::ready_headless();
         let mut run_hud = || {
             egui_ctx.run_ui(make_raw_input(), |ui| {
                 let mut hs = HudState {
@@ -807,6 +812,7 @@ async fn run_realtime_earth_ephemeris_captures(out_dir: &Path) {
                     labs: &univ_assets.labs,
                     memkernel_brief: Some(&brief),
                     memkernel_guard_status: &guard_status,
+                    onboarding: &mut headless_onboarding,
                 };
                 let _ = draw_spatial_hud(ui.ctx(), &mut hs);
             })
@@ -1377,6 +1383,7 @@ async fn run_visual_verify_metal_captures(out_dir: &Path) {
             )),
             ..Default::default()
         };
+        let mut headless_onboarding = OnboardingUiState::ready_headless();
         let mut run_hud = || {
             egui_ctx.run_ui(make_raw_input(), |ui| {
                 let mut hs = HudState {
@@ -1420,6 +1427,7 @@ async fn run_visual_verify_metal_captures(out_dir: &Path) {
                     labs: &univ_assets.labs,
                     memkernel_brief: Some(&brief),
                     memkernel_guard_status: &guard_status,
+                    onboarding: &mut headless_onboarding,
                 };
                 let _ = draw_spatial_hud(ui.ctx(), &mut hs);
             })
@@ -1564,6 +1572,7 @@ async fn run_visual_verify_metal_captures(out_dir: &Path) {
             )),
             ..Default::default()
         };
+        let mut bench_onboarding = OnboardingUiState::ready_headless();
         let out = egui_ctx.run_ui(raw_in, |ui| {
             let mut hs = HudState {
                 theme: HudTheme::Dark,
@@ -1606,6 +1615,7 @@ async fn run_visual_verify_metal_captures(out_dir: &Path) {
                 labs: &univ_assets.labs,
                 memkernel_brief: Some(&brief),
                 memkernel_guard_status: &guard_status,
+                onboarding: &mut bench_onboarding,
             };
             let _ = draw_spatial_hud(ui.ctx(), &mut hs);
         });
@@ -1779,6 +1789,7 @@ struct GpuAppState {
     fps_smooth: f32,
     ava_prompt_buf: String,
     ava_last_reply: String,
+    onboarding: OnboardingUiState,
 }
 
 struct BrahmandDesktopApp {
@@ -1865,9 +1876,17 @@ impl ApplicationHandler for BrahmandDesktopApp {
         renderer.upload_milky_way_galaxy(&device, &univ_assets.openngc);
         renderer.upload_extragalactic_cosmos(&device, &univ_assets.cosmicflows);
 
+        let persisted_prefs = load_user_preferences();
+        let initial_theme = if persisted_prefs.prefer_dark_theme {
+            HudTheme::Dark
+        } else {
+            HudTheme::Light
+        };
+        let onboarding = OnboardingUiState::from_preferences(persisted_prefs);
+
         let egui_ctx = egui::Context::default();
         install_native_os_fonts(&egui_ctx);
-        apply_spatial_glass_theme(&egui_ctx, HudTheme::Dark);
+        apply_spatial_glass_theme(&egui_ctx, initial_theme);
         let egui_winit = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
@@ -1947,7 +1966,7 @@ impl ApplicationHandler for BrahmandDesktopApp {
             last_asteroid_epoch_jd: init_jd,
             camera,
             selected_body: NAIF_EARTH,
-            theme: HudTheme::Dark,
+            theme: initial_theme,
             paused: false,
             live_wall_clock: true,
             time_rate_s_per_s: 1.0,
@@ -1972,6 +1991,7 @@ impl ApplicationHandler for BrahmandDesktopApp {
             fps_smooth: 60.0,
             ava_prompt_buf: String::new(),
             ava_last_reply: init_reply,
+            onboarding,
         });
     }
 
@@ -2034,13 +2054,23 @@ impl ApplicationHandler for BrahmandDesktopApp {
                 s.camera.apply_zoom(scroll, min_r);
             }
             WindowEvent::KeyboardInput { event, .. }
-                if event.state == ElementState::Pressed && !egui_resp.consumed =>
+                if event.state == ElementState::Pressed
+                    && !egui_resp.consumed
+                    && s.onboarding.startup_gate == StartupGateState::Ready =>
             {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match code {
                         KeyCode::Escape => {
                             s.active_overlay = UniverseOverlay::None;
                             s.show_memkernel_inspector = false;
+                        }
+                        KeyCode::Comma => {
+                            s.show_memkernel_inspector = false;
+                            s.active_overlay = if s.active_overlay == UniverseOverlay::Settings {
+                                UniverseOverlay::None
+                            } else {
+                                UniverseOverlay::Settings
+                            };
                         }
                         KeyCode::Space => s.paused = !s.paused,
                         KeyCode::KeyH => s.show_hud_panels = !s.show_hud_panels,
@@ -2089,6 +2119,8 @@ fn toggle_theme(s: &mut GpuAppState) {
         HudTheme::Dark => HudTheme::Light,
         HudTheme::Light => HudTheme::Dark,
     };
+    s.onboarding.prefs.prefer_dark_theme = s.theme == HudTheme::Dark;
+    let _ = save_user_preferences(&s.onboarding.prefs);
     apply_spatial_glass_theme(&s.egui_ctx, s.theme);
 }
 
@@ -2347,6 +2379,7 @@ fn render_interactive_frame(s: &mut GpuAppState) {
             labs: &s.labs,
             memkernel_brief: s.memkernel_brief.as_ref(),
             memkernel_guard_status: &s.memkernel_guard_status,
+            onboarding: &mut s.onboarding,
         };
         cmds = draw_spatial_hud(ui.ctx(), &mut hs);
     });
@@ -2607,6 +2640,127 @@ fn render_interactive_frame(s: &mut GpuAppState) {
                     );
                 }
                 s.memkernel_brief = Some(brief);
+            }
+            HudCommand::SetFirstRunStep(step) => {
+                s.onboarding.first_run_step = step;
+            }
+            HudCommand::ToggleTermsExpanded => {
+                s.onboarding.terms_expanded = !s.onboarding.terms_expanded;
+            }
+            HudCommand::SelectBackupDestination(dest) => {
+                if dest.is_selectable() {
+                    s.onboarding.selected_backup = dest;
+                    let custom = if dest == BackupDestinationKind::CustomFolder {
+                        Some(s.onboarding.custom_folder_buf.clone())
+                    } else {
+                        None
+                    };
+                    if s.onboarding.prefs.onboarding_completed
+                        && s.onboarding
+                            .prefs
+                            .set_backup_destination(dest, custom)
+                            .is_ok()
+                    {
+                        let _ = save_user_preferences(&s.onboarding.prefs);
+                        s.onboarding.backup_status_banner = format!(
+                            "Active vault: {} · CNSA 2.0 (ML-KEM-1024 + AES-256-GCM + ML-DSA-87)",
+                            dest.label()
+                        );
+                    }
+                }
+            }
+            HudCommand::CompleteFirstRunOnboarding => {
+                let dest = s.onboarding.selected_backup;
+                let custom = if dest == BackupDestinationKind::CustomFolder {
+                    Some(s.onboarding.custom_folder_buf.clone())
+                } else {
+                    None
+                };
+                if s.onboarding
+                    .prefs
+                    .complete_first_run(dest, custom, BRAHMAND_APP_VERSION)
+                    .is_ok()
+                {
+                    let now_utc = snap.epoch_utc.clone();
+                    if let Ok((_path, sha_prefix)) =
+                        write_encrypted_backup_to_destination(&s.onboarding.prefs, &now_utc)
+                    {
+                        s.onboarding.prefs.last_backup_utc = Some(now_utc.clone());
+                        s.onboarding.prefs.last_backup_sha512_prefix = Some(sha_prefix.clone());
+                        s.onboarding.backup_status_banner = format!(
+                            "CNSA 2.0 vault sealed: {} ({} · SHA-512 {}…)",
+                            now_utc,
+                            dest.label(),
+                            sha_prefix
+                        );
+                    }
+                    let _ = save_user_preferences(&s.onboarding.prefs);
+                    s.onboarding.startup_gate = StartupGateState::Ready;
+                    s.active_overlay = UniverseOverlay::None;
+                }
+            }
+            HudCommand::AcknowledgeWhatsNew => {
+                s.onboarding.prefs.acknowledge_whats_new(BRAHMAND_APP_VERSION);
+                let _ = save_user_preferences(&s.onboarding.prefs);
+                s.onboarding.startup_gate = StartupGateState::Ready;
+                s.active_overlay = UniverseOverlay::None;
+            }
+            HudCommand::RunBackupNow => {
+                let dest = s.onboarding.selected_backup;
+                let custom = if dest == BackupDestinationKind::CustomFolder {
+                    Some(s.onboarding.custom_folder_buf.clone())
+                } else {
+                    None
+                };
+                match s.onboarding.prefs.set_backup_destination(dest, custom) {
+                    Ok(()) => {
+                        let now_utc = snap.epoch_utc.clone();
+                        match write_encrypted_backup_to_destination(&s.onboarding.prefs, &now_utc) {
+                            Ok((_path, sha_prefix)) => {
+                                s.onboarding.prefs.last_backup_utc = Some(now_utc.clone());
+                                s.onboarding.prefs.last_backup_sha512_prefix =
+                                    Some(sha_prefix.clone());
+                                let _ = save_user_preferences(&s.onboarding.prefs);
+                                s.onboarding.backup_status_banner = format!(
+                                    "CNSA 2.0 vault sealed: {} ({} · SHA-512 {}…)",
+                                    now_utc,
+                                    dest.label(),
+                                    sha_prefix
+                                );
+                                s.ava_last_reply = format!(
+                                    "[T] CNSA 2.0 backup sealed to {} (ML-KEM-1024 + AES-256-GCM + ML-DSA-87 · SHA-512 {}…).",
+                                    dest.label(),
+                                    sha_prefix
+                                );
+                            }
+                            Err(err) => {
+                                s.onboarding.backup_status_banner =
+                                    format!("Backup deferred: {err}");
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        s.onboarding.backup_status_banner = format!("Backup config error: {err}");
+                    }
+                }
+            }
+            HudCommand::OpenSettings => {
+                s.show_memkernel_inspector = false;
+                s.active_overlay = UniverseOverlay::Settings;
+            }
+            HudCommand::OpenWhatsNewFromSettings => {
+                s.show_memkernel_inspector = false;
+                s.active_overlay = UniverseOverlay::WhatsNew;
+            }
+            HudCommand::ReplayFirstRunWelcome => {
+                s.show_memkernel_inspector = false;
+                s.active_overlay = UniverseOverlay::None;
+                s.onboarding.first_run_step = FirstRunStep::Welcome;
+                s.onboarding.terms_expanded = false;
+                s.onboarding.startup_gate = StartupGateState::FirstRun;
+            }
+            HudCommand::CloseSettingsOrWhatsNew => {
+                s.active_overlay = UniverseOverlay::None;
             }
         }
     }

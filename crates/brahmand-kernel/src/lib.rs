@@ -8,6 +8,7 @@
 
 pub mod coords;
 pub mod location;
+pub mod onboarding;
 pub mod xr_platform;
 
 pub use brahmand_ai::{
@@ -81,6 +82,16 @@ pub use location::{
     SystemLocationProvider, WorldObserverPreset, clear_manual_override, detect_os_iana_timezone,
     load_persisted_manual_override, manual_override_config_path, parse_platform_location_json,
     resolve_from_iana_timezone, save_manual_override,
+};
+pub use onboarding::{
+    BRAHMAND_APP_VERSION, BRAHMAND_BACKUP_CIPHER_SUITE, BRAHMAND_BACKUP_SIG_CONTEXT,
+    BackupDestinationKind, BackupError, BrahmandUserPreferences, CURRENT_WHATS_NEW,
+    FIRST_RUN_HIGHLIGHTS, FirstRunStep, LocalPqcBackupIdentity, ObservationLogEntry,
+    OnboardingHighlight, SavedSkyLocation, SignedPqcBackupBundle, StartupGateState,
+    TERMS_PRIVACY_ATTRIBUTION_SUMMARY, TimeBookmark, WhatsNewRelease, brahmand_config_dir,
+    brahmand_preferences_path, create_pqc_encrypted_backup, load_or_create_local_backup_identity,
+    load_user_preferences, load_user_preferences_from, save_user_preferences,
+    save_user_preferences_to, verify_and_restore_pqc_backup, write_encrypted_backup_to_destination,
 };
 pub use xr_platform::{
     PlatformCapabilityProfile, PlatformTarget, StereoEyeRig, XrEyeFov, build_default_stereo_rig,
