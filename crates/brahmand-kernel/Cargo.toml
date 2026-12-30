@@ -1,0 +1,15 @@
+[package]
+name = "brahmand-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-GPU headless Pure-Rust Omniverse Simulation Kernel: 4-level i128+f64 coordinates (10^26 m -> 1 mm), astronomical time, dual DE440/IAS15+1PN physics, and standalone 5-zone [U]>[T]>[A] MemKernel"
+
+[dependencies]
+hifitime.workspace = true
+brahmand-data.workspace = true
+brahmand-ephemeris.workspace = true
+brahmand-physics.workspace = true
+brahmand-ai.workspace = true
+serde.workspace = true
+thiserror.workspace = true

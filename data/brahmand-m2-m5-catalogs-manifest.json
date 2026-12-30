@@ -1,0 +1,52 @@
+{
+  "catalogs": {
+    "openngc.csv": {
+      "sha256": "e78523ee0cf278d6e6baa74ea967b2e128f5a4567912d7be56620f860b93f63c",
+      "bytes": 3943440,
+      "record_count": 13970,
+      "provenance": "OpenNGC (Mattia Verga / NGC-IC-Messier public catalog)"
+    },
+    "gaia-dr3-nearby-100pc.csv": {
+      "sha256": "4e7fdb05f2b13fc3090eeb7d0793a0ec49b99fda311f3a53bc569b7d212018b0",
+      "bytes": 2157226,
+      "record_count": 20000,
+      "provenance": "ESA Gaia DR3 / ARI Heidelberg GAVO Official TAP (<100 pc all-sky 3D)"
+    },
+    "nasa-exoplanets-full.json": {
+      "sha256": "374130e07d0d29e158d6285b7e7cc6be025310ae6a1a9bfe3f05a72681e57ec4",
+      "bytes": 2617932,
+      "record_count": 6130,
+      "provenance": "NASA Exoplanet Archive Official TAP (pscomppars)"
+    },
+    "tess-toi-catalog.json": {
+      "sha256": "a3f018481358bb89ad91dab9401d2dbd217ecd8c3d588cfecf4aaa03b9db2461",
+      "bytes": 2219672,
+      "record_count": 8074,
+      "provenance": "NASA Exoplanet Archive Official TAP (TESS TOI)"
+    },
+    "real-transit-lightcurve.csv": {
+      "sha256": "6ae64abcd05e1f0474520b246fe8349b3a3dab0800fc1a5f8f77205589e43e06",
+      "bytes": 53015,
+      "record_count": 1309,
+      "provenance": "CDS VizieR Official TAP Peer-Reviewed Transit Photometry"
+    },
+    "extragalactic-cosmicflows.csv": {
+      "sha256": "10b0b232aa7ee96a6cb90ad5fbb30c1e8af1469a276c7a5a644987d7612f9c0d",
+      "bytes": 1206450,
+      "record_count": 25000,
+      "provenance": "CDS VizieR Cosmicflows-4/3 (Tully et al. 2023) Extragalactic 3D Catalog"
+    },
+    "natural-earth-places.geojson": {
+      "sha256": "0dbd25c9ad8bd797ddf164b067f563be5c16be2c002254eb594862377963f9dc",
+      "bytes": 166071,
+      "record_count": 243,
+      "provenance": "Natural Earth 1:110m Public-Domain WGS84 Populated Places"
+    },
+    "natural-earth-coastline.geojson": {
+      "sha256": "851f581ff5ffb844deed8ae1a9ce22e3c4bb3d74fa342cadb5d8e39b41ae7c3c",
+      "bytes": 139907,
+      "record_count": 134,
+      "provenance": "Natural Earth 1:110m Public-Domain WGS84 Coastlines"
+    }
+  }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "brahmand-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Brahmand — Live 1:1 True-Scale Photorealistic Apple Silicon Metal Spatial Universe App (DE440 + IAS15 1PN GR + Live Earth Sky + NEO Predictor + Ava MemKernel)"
+
+[[bin]]
+name = "brahmand"
+path = "src/main.rs"
+
+[dependencies]
+brahmand-kernel.workspace = true
+brahmand-render.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+glam.workspace = true
+image.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
+winit.workspace = true

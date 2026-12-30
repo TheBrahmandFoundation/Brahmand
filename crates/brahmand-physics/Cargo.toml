@@ -1,0 +1,10 @@
+[package]
+name = "brahmand-physics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Real-physics N-body astrodynamics engine: IAS15 (15th-order Gauss-Radau), WHFast (symplectic Jacobi), full Einstein-Infeld-Hoffmann 1PN General Relativity, and oblate J2/J4 gravitational harmonics"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true

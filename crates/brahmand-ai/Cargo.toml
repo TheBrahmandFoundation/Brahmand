@@ -1,0 +1,17 @@
+[package]
+name = "brahmand-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "100% standalone Apache-2.0 pure-Rust Omniverse Intelligence, 5-Zone [U]>[T]>[A] Portable Memory Engine & BYOK AiProvider trait for Brahmand"
+
+[features]
+default = ["oss-standalone"]
+oss-standalone = []
+# Marker feature for external private Innvt Official builds attaching an `ava.h` C-ABI dynamic
+# bridge or private adapter strictly outside the public OSS repository (zero private Cargo paths).
+innvt-official-abi = []
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true

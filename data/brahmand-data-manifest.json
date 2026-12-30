@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "milestone": "M1-Real-Solar-System",
+  "entries": [
+    {
+      "id": "naif-de440s",
+      "domain": "planetary_ephemeris_spk",
+      "relative_path": "naif/de440s.bsp",
+      "source_agency": "NASA/JPL NAIF",
+      "source_url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/de440s.bsp",
+      "license": "Public Domain (US Gov)",
+      "required_for_m1_core": true,
+      "sha256": "c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2",
+      "min_bytes": 30000000
+    },
+    {
+      "id": "naif-pck00011",
+      "domain": "planetary_constants_pck",
+      "relative_path": "naif/pck00011.tpc",
+      "source_agency": "NASA/JPL NAIF + IAU WGCCRE",
+      "source_url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc",
+      "license": "Public Domain (US Gov)",
+      "required_for_m1_core": true,
+      "sha256": "3dff7b1dbeceaa01f25467767d3fa25816051c85d162d1edf04acb310ee28bb1",
+      "min_bytes": 100000
+    },
+    {
+      "id": "naif-gm-de440",
+      "domain": "gravitational_parameters_gm",
+      "relative_path": "naif/gm_de440.tpc",
+      "source_agency": "NASA/JPL NAIF",
+      "source_url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/gm_de440.tpc",
+      "license": "Public Domain (US Gov)",
+      "required_for_m1_core": true,
+      "sha256": "924ddf4fb9ead9fe8a1aa55780bcabde40b09d00065d58226e24b68d8092f140",
+      "min_bytes": 8000
+    },
+    {
+      "id": "naif-mar099s",
+      "domain": "satellite_ephemeris_spk",
+      "relative_path": "naif/satellites/mar099s.bsp",
+      "source_agency": "NASA/JPL NAIF",
+      "source_url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/satellites/mar099s.bsp",
+      "license": "Public Domain (US Gov)",
+      "required_for_m1_core": false,
+      "sha256": null,
+      "min_bytes": 1000000
+    },
+    {
+      "id": "naif-jup365",
+      "domain": "satellite_ephemeris_spk",
+      "relative_path": "naif/satellites/jup365.bsp",
+      "source_agency": "NASA/JPL NAIF",
+      "source_url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/satellites/jup365.bsp",
+      "license": "Public Domain (US Gov)",
+      "required_for_m1_core": false,
+      "sha256": null,
+      "min_bytes": 10000000
+    },
+    {
+      "id": "naif-sat441",
+      "domain": "satellite_ephemeris_spk",
+      "relative_path": "naif/satellites/sat441.bsp",
+      "source_agency": "NASA/JPL NAIF",
+      "source_url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/satellites/sat441.bsp",
+      "license": "Public Domain (US Gov)",
+      "required_for_m1_core": false,
+      "sha256": null,
+      "min_bytes": 10000000
+    },
+    {
+      "id": "mpc-mpcorb",
+      "domain": "small_body_catalog_mpcorb",
+      "relative_path": "catalogs/MPCORB.DAT.gz",
+      "source_agency": "IAU Minor Planet Center",
+      "source_url": "https://minorplanetcenter.net/iau/MPCORB/MPCORB.DAT.gz",
+      "license": "Open Scientific Data (IAU MPC)",
+      "required_for_m1_core": false,
+      "sha256": null,
+      "min_bytes": 10000000
+    },
+    {
+      "id": "cds-bsc5",
+      "domain": "starfield_catalog_gaia",
+      "relative_path": "catalogs/bsc5.dat.gz",
+      "source_agency": "Yale / CDS Strasbourg (BSC5)",
+      "source_url": "https://cdsarc.cds.unistra.fr/ftp/V/50/catalog.gz",
+      "license": "Public Domain Scientific Catalog",
+      "required_for_m1_core": false,
+      "sha256": null,
+      "min_bytes": 100000
+    },
+    {
+      "id": "pds-cassini-uvis-ring-tau",
+      "domain": "ring_optical_depth_pds",
+      "relative_path": "rings/cassini_uvis_ring_tau_10km.tab",
+      "source_agency": "NASA PDS Ring-Moon Systems Node (COUVIS_8001)",
+      "source_url": "https://pds-rings.seti.org/holdings/volumes/COUVIS_8xxx/COUVIS_8001/data/UVIS_HSP_2005_123_BETCEN_I_TAU10KM.TAB",
+      "license": "Public Domain (NASA PDS)",
+      "required_for_m1_core": false,
+      "sha256": null,
+      "min_bytes": 10000
+    }
+  ]
+}

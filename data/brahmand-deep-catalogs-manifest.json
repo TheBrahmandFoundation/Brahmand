@@ -1,0 +1,16 @@
+{
+  "catalogs": {
+    "gaia-dr3-bright.csv": {
+      "sha256": "14412d0680b1d4d1fbbc66441ad89805826184730f5ecb00b836a11a4cf8412b",
+      "bytes": 2155134,
+      "record_count": 20001,
+      "provenance": "ESA Gaia DR3 / ARI Heidelberg GAVO Official TAP Archive (public domain)"
+    },
+    "jpl-sbdb-asteroids.json": {
+      "sha256": "e77bf464677c8d50bb47c7b11a2852d41a2ba8f36c33528dfc46668dffbaea4e",
+      "bytes": 6672382,
+      "record_count": 60000,
+      "provenance": "NASA/JPL Small-Body Database Query API (public domain)"
+    }
+  }
+}

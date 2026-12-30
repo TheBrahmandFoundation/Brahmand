@@ -1,0 +1,58 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/brahmand-data",
+    "crates/brahmand-ephemeris",
+    "crates/brahmand-physics",
+    "crates/brahmand-ai",
+    "crates/brahmand-kernel",
+    "crates/brahmand-render",
+    "crates/brahmand-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# NSA CNSA 2.0 Post-Quantum Cryptography (SnV audited 2026-12-30; zero RUSTSEC-2026-0620 / RUSTSEC-2023-0096)
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+anise = "0.10.6"
+bytemuck = { version = "1", features = ["derive"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["rand_core", "zeroize"] }
+egui = "0.38"
+egui-wgpu = "0.38"
+egui-winit = "0.38"
+fips203 = { version = "0.5.0", default-features = false, features = ["default-rng", "ml-kem-1024"] }
+fips204 = { version = "0.5.2", default-features = false, features = ["default-rng", "ml-dsa-87"] }
+getrandom = { version = "0.4.4", default-features = false }
+glam = "0.30"
+hifitime = "4.3.2"
+hkdf = { version = "0.13.0", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+pollster = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.11.3", default-features = false }
+subtle = { version = "2.6.1", default-features = false }
+thiserror = "2"
+wgpu = "30"
+winit = "0.30"
+zeroize = { version = "1.9.2", default-features = false, features = ["zeroize_derive"] }
+
+# 100% standalone Apache-2.0 OSS workspace (SnV P0-5): zero private sibling paths in tracked manifests.
+# Official Innvt builds attach private AI engines strictly via an external overlay / `ava.h` C-ABI bridge.
+
+# Internal workspace crates
+brahmand-data = { path = "crates/brahmand-data" }
+brahmand-ephemeris = { path = "crates/brahmand-ephemeris" }
+brahmand-physics = { path = "crates/brahmand-physics" }
+brahmand-ai = { path = "crates/brahmand-ai" }
+brahmand-kernel = { path = "crates/brahmand-kernel" }
+brahmand-render = { path = "crates/brahmand-render" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3

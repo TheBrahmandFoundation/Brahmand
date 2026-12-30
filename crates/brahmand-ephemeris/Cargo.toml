@@ -1,0 +1,13 @@
+[package]
+name = "brahmand-ephemeris"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Authoritative NASA/JPL DE440/DE441 + planetary satellite SPK + IAU WGCCRE PCK ephemeris loader and exact solar/lunar eclipse umbra geometry solver via anise 0.10.6 & hifitime 4.3.2 (zero mocks)"
+
+[dependencies]
+anise.workspace = true
+hifitime.workspace = true
+brahmand-data.workspace = true
+serde.workspace = true
+thiserror.workspace = true
