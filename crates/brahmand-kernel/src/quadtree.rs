@@ -271,8 +271,9 @@ impl SphericalQuadtreeSelector {
         let half_diag_fov = (0.5 * fov_y_rad * 1.65).min(1.52);
         let cos_frustum = half_diag_fov.cos();
 
-        // Seed root tiles (`z = 1` for WebMercator 2x2; `z = 0` for Equirectangular 2x1)
-        let seed_z = if layer.is_web_mercator() { 1u8 } else { 0u8 };
+        // Seed root tiles at `z = 1` (`2x2` WebMercator / `4x2` Equirectangular NASA Trek Moon/Mars/Mercury)
+        // so root angular half-diagonals stay well-conditioned and never prematurely horizon-cull!
+        let seed_z = 1u8;
         let (cols, rows) = TileKey::grid_dims(layer, seed_z);
         for y in 0..rows {
             for x in 0..cols {
@@ -292,17 +293,20 @@ impl SphericalQuadtreeSelector {
             let lon_mid = 0.5 * (lon_min + lon_max);
             let center_unit = lat_lon_to_unit_bf(lat_mid, lon_mid);
 
-            // Angular half-diagonal radius of this spherical tile patch
+            // Angular half-diagonal radius of this spherical tile patch (clamped <= pi/2 for sin()!)
             let d_lat = (lat_max - lat_min).abs().to_radians();
             let d_lon = (lon_max - lon_min).abs().to_radians() * lat_mid.to_radians().cos().abs().max(0.15);
             let patch_ang_r = 0.62 * d_lat.hypot(d_lon);
             let patch_arc_m = body_radius_m * (d_lat.max(d_lon));
 
-            // 1. Spherical Horizon Cull (back-hemisphere tiles immediately rejected!)
-            let dot_cam = dot3_f64(center_unit, cam_unit);
-            let horizon_margin = patch_ang_r.sin() * 1.25 + 0.08;
-            if dot_cam < cos_horizon - horizon_margin {
-                continue;
+            // 1. Spherical Horizon Cull (skip on coarse root tiles `z <= 1` or `patch_ang_r >= pi/2`
+            //    so close orbital views of Moon/Mars/Mercury NEVER reject root quadrants!)
+            if key.z > 1 && patch_ang_r < std::f64::consts::FRAC_PI_2 {
+                let dot_cam = dot3_f64(center_unit, cam_unit);
+                let horizon_margin = patch_ang_r.sin() * 1.25 + 0.08;
+                if dot_cam < cos_horizon - horizon_margin {
+                    continue;
+                }
             }
 
             // 2. Exact `f64` camera-to-patch distance & frustum cone check
@@ -331,7 +335,7 @@ impl SphericalQuadtreeSelector {
             };
             let center_view_cos = dot3_f64(dir_to_patch, cam_forward_bf).clamp(-1.0, 1.0);
 
-            if dist_center > patch_bound_r * 1.15 {
+            if key.z > 1 && dist_center > patch_bound_r * 1.15 {
                 let angular_pad = (patch_bound_r / dist_center).min(1.0).asin();
                 let cos_req = (half_diag_fov + angular_pad).min(std::f64::consts::FRAC_PI_2).cos();
                 if center_view_cos < cos_req.min(cos_frustum) - 0.05 {

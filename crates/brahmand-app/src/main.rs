@@ -2056,7 +2056,7 @@ impl ApplicationHandler for BrahmandDesktopApp {
             Arc::new(StrictAllowlistCurlTransport::new(8)),
             initial_tier,
             brahmand_config_dir().map(|d| d.join("tile_cache")),
-            4,
+            6,
         );
         let governor = FrameTimeGovernor::new(initial_tier, true);
 

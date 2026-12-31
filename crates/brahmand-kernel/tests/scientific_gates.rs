@@ -1819,12 +1819,48 @@ fn m5_quadtree_cdlod_terrarium_dem_and_lru_tile_cache() {
         );
     }
 
-    // 4. Deterministic Offline LRU Tile Cache + Ancestor Fallback + Strict Budget Eviction (0 network calls!)
+    // 3c. Verify Equirectangular NASA Trek quadtree subdivision on Moon (Tycho Crater), Mars (Olympus Mons), and Mercury!
+    for &(label, naif_id, layer, r_m, alt_m, lat_d, lon_d) in &[
+        ("Moon-Tycho", NAIF_MOON, TileLayerKind::MoonLroWac, 1_737_400.0, 380_000.0, -43.31, -11.36),
+        ("Mars-Olympus", NAIF_MARS_BARYCENTER, TileLayerKind::MarsVikingColor, 3_396_190.0, 450_000.0, 18.65, -133.8),
+        ("Mercury-Caloris", NAIF_MERCURY_BARYCENTER, TileLayerKind::MercuryMessengerMdis, 2_439_700.0, 400_000.0, 30.5, -170.2),
+    ] {
+        let u = lat_lon_to_unit_bf(lat_d, lon_d);
+        let c = [u[0] * (r_m + alt_m), u[1] * (r_m + alt_m), u[2] * (r_m + alt_m)];
+        let f = [-u[0], -u[1], -u[2]];
+        let ps = qt.select_patches(naif_id, layer, r_m, c, f, 45.0_f64.to_radians(), 1080.0, PerformanceTier::Tier3Cinema);
+        let zmax = ps.iter().map(|p| p.key.z).max().unwrap_or(0);
+        assert!(
+            !ps.is_empty() && zmax >= 3,
+            "{label} NASA Trek quadtree failed to subdivide: patches={}, zmax={zmax}",
+            ps.len()
+        );
+    }
+
+    // 4. Deterministic Offline LRU Tile Cache + Priority Queue Replacement (Kochi -> Everest) + Strict Eviction (0 network calls!)
     let mut fixture = OfflineFixtureTransport::new();
     let parent_k = TileKey { body_naif_id: NAIF_EARTH, layer: TileLayerKind::EarthSatelliteEsri, z: 2, x: 2, y: 1 };
     let child_k = TileKey { body_naif_id: NAIF_EARTH, layer: TileLayerKind::EarthSatelliteEsri, z: 4, x: 11, y: 6 };
+    let everest_k = TileKey { body_naif_id: NAIF_EARTH, layer: TileLayerKind::EarthSatelliteEsri, z: 12, x: 3037, y: 1715 };
     fixture.insert_tile(&parent_k, vec![0xAB; 256 * 1024]);
-    let mut mgr = TileCacheManager::new(Arc::new(fixture), PerformanceTier::Tier0Legacy, None, 1);
+    fixture.insert_tile(&everest_k, vec![0xCD; 64 * 1024]);
+    let mut mgr = TileCacheManager::new(Arc::new(fixture), PerformanceTier::Tier0Legacy, None, 2);
+    // Queue 20 unbacked Kochi tiles, then immediately replace with Everest via `set_frame_requests` -> Everest resolves fast!
+    let kochi_spam: Vec<TileKey> = (0..20u32)
+        .map(|i| TileKey { body_naif_id: NAIF_EARTH, layer: TileLayerKind::EarthSatelliteEsri, z: 14, x: 11660 + i, y: 7735 })
+        .collect();
+    mgr.set_frame_requests(&kochi_spam);
+    mgr.set_frame_requests(&[everest_k]);
+    for _ in 0..40 {
+        mgr.poll_completed();
+        if mgr.resolve_with_fallback(everest_k).is_some_and(|r| r.is_exact) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let ev_hit = mgr.resolve_with_fallback(everest_k).expect("Everest tile must resolve cleanly after queue priority replacement");
+    assert!(ev_hit.is_exact && ev_hit.resolved_key == everest_k);
+
     mgr.set_budget_bytes(1_024 * 1024); // Strict 1 MiB test cap
     mgr.insert_cached(parent_k, vec![0xAB; 300_000]);
 

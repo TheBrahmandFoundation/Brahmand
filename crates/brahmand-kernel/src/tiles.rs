@@ -12,9 +12,9 @@
 //! - Non-blocking background worker thread pool + strict fixed-budget LRU RAM cache (`Tier 0 <= 64 MiB`)
 //!   + optional bounded local disk cache + seamless parent-tile ancestor fallback with exact sub-UVs!
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use thiserror::Error;
 
 use crate::efficiency::PerformanceTier;
@@ -201,48 +201,83 @@ pub struct TileCacheStats {
     pub evictions: u64,
 }
 
+struct TileQueueState {
+    pending: VecDeque<TileKey>,
+    pending_set: HashSet<TileKey>,
+    shutdown: bool,
+}
+
 /// Asynchronous non-blocking planetary tile streamer & bounded LRU RAM (+ optional disk) cache.
+/// Uses a priority-replaceable work queue (`set_frame_requests`) so flying to a new city, mountain,
+/// or planet immediately cancels stale off-screen fetches and streams center-of-screen tiles first!
 pub struct TileCacheManager {
     cache: HashMap<TileKey, CachedTileEntry>,
     used_bytes: usize,
     budget_bytes: usize,
     access_tick: u64,
-    in_flight: HashSet<TileKey>,
+    active_fetches: HashSet<TileKey>,
     failed_keys: HashSet<TileKey>,
     disk_cache_dir: Option<PathBuf>,
-    req_tx: mpsc::SyncSender<TileKey>,
+    queue: Arc<(Mutex<TileQueueState>, Condvar)>,
     resp_rx: mpsc::Receiver<(TileKey, Result<Vec<u8>, TileError>)>,
     hits: u64,
     misses: u64,
     evictions: u64,
 }
 
+impl Drop for TileCacheManager {
+    fn drop(&mut self) {
+        if let Ok(mut q) = self.queue.0.lock() {
+            q.shutdown = true;
+            q.pending.clear();
+            q.pending_set.clear();
+        }
+        self.queue.1.notify_all();
+    }
+}
+
 impl TileCacheManager {
-    /// Launch a non-blocking tile cache manager with `worker_count` background fetch workers.
+    /// Launch a non-blocking tile cache manager with `worker_count` background fetch workers (`1..=8`).
     pub fn new(
         transport: Arc<dyn TileTransport>,
         tier: PerformanceTier,
         disk_cache_dir: Option<PathBuf>,
         worker_count: usize,
     ) -> Self {
-        let workers = worker_count.clamp(1, 4);
-        let (req_tx, req_rx) = mpsc::sync_channel::<TileKey>(64);
+        let workers = worker_count.clamp(1, 8);
+        let queue = Arc::new((
+            Mutex::new(TileQueueState {
+                pending: VecDeque::with_capacity(256),
+                pending_set: HashSet::with_capacity(256),
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
         let (resp_tx, resp_rx) = mpsc::channel::<(TileKey, Result<Vec<u8>, TileError>)>();
-        let shared_rx = Arc::new(Mutex::new(req_rx));
 
         for _ in 0..workers {
-            let rx = Arc::clone(&shared_rx);
+            let q = Arc::clone(&queue);
             let tx = resp_tx.clone();
             let tr = Arc::clone(&transport);
             let ddir = disk_cache_dir.clone();
             std::thread::spawn(move || {
                 loop {
                     let key = {
-                        let Ok(guard) = rx.lock() else { break };
-                        match guard.recv() {
-                            Ok(k) => k,
-                            Err(_) => break,
+                        let Ok(mut guard) = q.0.lock() else { break };
+                        while guard.pending.is_empty() && !guard.shutdown {
+                            guard = match q.1.wait(guard) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
                         }
+                        if guard.shutdown {
+                            break;
+                        }
+                        let Some(k) = guard.pending.pop_front() else {
+                            continue;
+                        };
+                        guard.pending_set.remove(&k);
+                        k
                     };
                     // 1. Check local persistent disk cache first (zero network latency!)
                     if let Some(ref root) = ddir {
@@ -280,10 +315,10 @@ impl TileCacheManager {
             used_bytes: 0,
             budget_bytes: tier.budget().tile_cache_budget_bytes,
             access_tick: 0,
-            in_flight: HashSet::new(),
+            active_fetches: HashSet::new(),
             failed_keys: HashSet::new(),
             disk_cache_dir,
-            req_tx,
+            queue,
             resp_rx,
             hits: 0,
             misses: 0,
@@ -318,28 +353,80 @@ impl TileCacheManager {
         self.evict_to_budget();
     }
 
+    /// Replace all stale queued off-screen fetch requests with the current frame's center-first
+    /// prioritized keys (imagery before DEM!), immediately waking idle workers so panning or flying
+    /// from Kochi to Everest or the Moon never gets starved behind stale queued tiles!
+    pub fn set_frame_requests(&mut self, prioritized_keys: &[TileKey]) -> usize {
+        let mut enqueued = 0usize;
+        if let Ok(mut guard) = self.queue.0.lock() {
+            // Remove any keys from `active_fetches` that were still sitting untouched in `pending`
+            for old in guard.pending.drain(..) {
+                self.active_fetches.remove(&old);
+            }
+            guard.pending_set.clear();
+            for &key in prioritized_keys {
+                if self.cache.contains_key(&key)
+                    || self.active_fetches.contains(&key)
+                    || self.failed_keys.contains(&key)
+                    || tile_url_for_key(&key).is_none()
+                    || guard.pending.len() >= 256
+                {
+                    continue;
+                }
+                if guard.pending_set.insert(key) {
+                    guard.pending.push_back(key);
+                    self.active_fetches.insert(key);
+                    enqueued += 1;
+                }
+            }
+        }
+        if enqueued > 0 {
+            self.queue.1.notify_all();
+        }
+        enqueued
+    }
+
+    /// Clear all pending (not yet started) queued requests immediately (e.g., on instant teleport).
+    pub fn clear_pending_requests(&mut self) {
+        if let Ok(mut guard) = self.queue.0.lock() {
+            for old in guard.pending.drain(..) {
+                self.active_fetches.remove(&old);
+            }
+            guard.pending_set.clear();
+        }
+    }
+
     /// Queue a non-blocking background fetch for `key` if not already cached or in flight.
     pub fn request_tile(&mut self, key: TileKey) -> bool {
         if self.cache.contains_key(&key)
-            || self.in_flight.contains(&key)
+            || self.active_fetches.contains(&key)
             || self.failed_keys.contains(&key)
             || tile_url_for_key(&key).is_none()
         {
             return false;
         }
-        if self.req_tx.try_send(key).is_ok() {
-            self.in_flight.insert(key);
-            true
+        let pushed = if let Ok(mut guard) = self.queue.0.lock() {
+            if guard.pending.len() < 256 && guard.pending_set.insert(key) {
+                guard.pending.push_back(key);
+                self.active_fetches.insert(key);
+                true
+            } else {
+                false
+            }
         } else {
             false
+        };
+        if pushed {
+            self.queue.1.notify_one();
         }
+        pushed
     }
 
     /// Drain all completed background fetches into the bounded LRU RAM cache (non-blocking!).
     pub fn poll_completed(&mut self) -> usize {
         let mut loaded = 0usize;
         while let Ok((key, result)) = self.resp_rx.try_recv() {
-            self.in_flight.remove(&key);
+            self.active_fetches.remove(&key);
             match result {
                 Ok(bytes) => {
                     self.insert_cached(key, bytes);
@@ -400,7 +487,7 @@ impl TileCacheManager {
             cached_tiles: self.cache.len(),
             used_bytes: self.used_bytes,
             budget_bytes: self.budget_bytes,
-            in_flight: self.in_flight.len(),
+            in_flight: self.active_fetches.len(),
             hits: self.hits,
             misses: self.misses,
             evictions: self.evictions,

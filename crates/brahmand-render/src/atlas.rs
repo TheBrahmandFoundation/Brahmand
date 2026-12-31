@@ -13,9 +13,9 @@ use brahmand_kernel::TileKey;
 
 /// Fixed per-tile texture resolution (`256x256` matches Esri, NASA GIBS, AWS Terrarium & NASA Trek).
 pub const TILE_ATLAS_DIM: u32 = 256;
-/// Fixed bounded GPU atlas layer count (`128 * 256 * 256 * 4 = 32 MiB` strict VRAM ceiling:
-/// comfortably holds 64 imagery + 64 Terrarium DEM tiles simultaneously with zero thrashing!).
-pub const TILE_ATLAS_CAPACITY: u32 = 128;
+/// Fixed bounded GPU atlas layer count (`256 * 256 * 256 * 4 = 64 MiB` strict VRAM ceiling:
+/// comfortably holds 128 imagery + 128 Terrarium DEM tiles simultaneously with ZERO intra-frame eviction!).
+pub const TILE_ATLAS_CAPACITY: u32 = 256;
 
 struct AtlasSlot {
     key: TileKey,

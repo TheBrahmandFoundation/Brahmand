@@ -1424,11 +1424,27 @@ impl BrahmandRenderer {
             );
         }
 
+        // Compute camera altitude above the focused body so we cleanly hide orbit curves
+        // whenever zoomed close to a planet's surface (`alt_norm < 2.5`)!
+        let selected_alt_norm = scene
+            .bodies
+            .iter()
+            .find(|b| b.naif_id == scene.selected_body)
+            .map(|b| {
+                let d = (grid_to_dvec3(&b.ssb_grid_position) - scene.camera.position_ssb_m).length();
+                let r = b.radii_m[0].max(1_000.0);
+                (d - r).max(0.0) / r
+            })
+            .unwrap_or(100.0);
+
         // Build 1:1 orbital trajectories + Pillar C 3D Velocity Direction Arrows!
         let mut line_verts: Vec<LineVertex> = Vec::with_capacity(4_096);
-        if scene.show_orbits && live_sky_flag < 0.5 {
+        if scene.show_orbits && live_sky_flag < 0.5 && selected_alt_norm >= 1.2 {
             for orb in scene.orbits {
                 if orb.points_ssb_m.len() < 2 {
+                    continue;
+                }
+                if orb.naif_id == scene.selected_body && selected_alt_norm < 2.5 {
                     continue;
                 }
                 for seg in orb.points_ssb_m.windows(2) {
@@ -1613,21 +1629,39 @@ impl BrahmandRenderer {
                 if let Some(cache) = scene.tile_cache.as_deref_mut() {
                     cache.poll_completed();
                     let r_virt = (r_eq * scale_factor) as f32;
-                    for p in patches.iter().take(MAX_GPU_PATCHES) {
-                        cache.request_tile(p.key);
-                        // Also request matching Terrarium DEM elevation tile on Earth (z <= 15)!
-                        let dem_key = if b.naif_id == NAIF_EARTH {
+                    let frame_patch_cap = MAX_GPU_PATCHES.min(128);
+                    // Priority-replace worker queue with THIS frame's visible center-first tiles:
+                    // queue ALL imagery tiles FIRST (eliminating corner holes!), then Earth Terrarium DEM!
+                    let mut desired_keys = Vec::with_capacity(patches.len().min(frame_patch_cap) * 2);
+                    for p in patches.iter().take(frame_patch_cap) {
+                        desired_keys.push(p.key);
+                    }
+                    if b.naif_id == NAIF_EARTH {
+                        for p in patches.iter().take(frame_patch_cap) {
                             let dz = p.key.z.min(15);
                             let shift = p.key.z.saturating_sub(dz);
-                            let dk = TileKey {
+                            desired_keys.push(TileKey {
                                 body_naif_id: NAIF_EARTH,
                                 layer: TileLayerKind::EarthElevationTerrarium,
                                 z: dz,
                                 x: p.key.x >> shift,
                                 y: p.key.y >> shift,
-                            };
-                            cache.request_tile(dk);
-                            Some(dk)
+                            });
+                        }
+                    }
+                    cache.set_frame_requests(&desired_keys);
+
+                    for p in patches.iter().take(frame_patch_cap) {
+                        let dem_key = if b.naif_id == NAIF_EARTH {
+                            let dz = p.key.z.min(15);
+                            let shift = p.key.z.saturating_sub(dz);
+                            Some(TileKey {
+                                body_naif_id: NAIF_EARTH,
+                                layer: TileLayerKind::EarthElevationTerrarium,
+                                z: dz,
+                                x: p.key.x >> shift,
+                                y: p.key.y >> shift,
+                            })
                         } else {
                             None
                         };

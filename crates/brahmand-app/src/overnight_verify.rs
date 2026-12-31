@@ -493,7 +493,7 @@ pub async fn run_live_zoom_verify_captures(out_dir: &Path) {
         Arc::new(StrictAllowlistCurlTransport::new(12)),
         PerformanceTier::Tier3Cinema,
         Some(out_dir.join(".live-tile-cache")),
-        4,
+        6,
     );
 
     let mut egui_renderer = egui_wgpu::Renderer::new(
@@ -547,7 +547,7 @@ pub async fn run_live_zoom_verify_captures(out_dir: &Path) {
         76.265,
         5.0,
         "Asia/Kolkata",
-        Some(19_800),
+        Some(330),
         "IST",
     );
     let everest_obs = LiveObserverLocation::manual(
@@ -556,7 +556,7 @@ pub async fn run_live_zoom_verify_captures(out_dir: &Path) {
         86.9250,
         8_849.0,
         "Asia/Kathmandu",
-        Some(20_700),
+        Some(345),
         "NPT",
     );
     let cosmic_motion = cosmic_motion_telemetry();
@@ -657,9 +657,12 @@ pub async fn run_live_zoom_verify_captures(out_dir: &Path) {
         );
         cam.resolve_frame(1.0, target_pos, earth_pos, earth_rot);
 
-        // Settle loop: pump quadtree requests & live curl workers up to 6.0 s so live tiles fill atlas!
+        // Clear any leftover pending tiles from previous location before settling this shot!
+        tile_cache.clear_pending_requests();
+        // Settle loop: pump priority quadtree requests & 6 live curl workers up to 12.0 s
+        // (breaks immediately once all center-first imagery & DEM tiles complete!)
         let mut last_stats = None;
-        for iter in 0..60usize {
+        for iter in 0..120usize {
             tile_cache.poll_completed();
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("live_zoom_settle_pass"),
@@ -690,7 +693,7 @@ pub async fn run_live_zoom_verify_captures(out_dir: &Path) {
             queue.submit(Some(enc.finish()));
             let _ = device.poll(wgpu::PollType::wait_indefinitely());
             let cs = tile_cache.stats();
-            let settled = iter >= 6 && cs.in_flight == 0 && cs.used_bytes > 0;
+            let settled = iter >= 6 && cs.in_flight == 0 && st.active_quadtree_patches > 0;
             last_stats = Some(st);
             if settled {
                 break;

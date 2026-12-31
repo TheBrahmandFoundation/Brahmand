@@ -784,6 +784,26 @@ fn decode_terrarium_m(rgb: vec3<f32>) -> f32 {
     return (rgb.r * 255.0 * 256.0 + rgb.g * 255.0 + rgb.b * 255.0 / 256.0) - 32768.0;
 }
 
+/// Bit-exact AWS Terrarium RGB DEM elevation sampler (meters above sea level, clamped `[0, 9000 m]`).
+/// Fetches exact integer texels via `textureLoad` and performs bilinear interpolation AFTER decoding
+/// to completely eliminate base-256 RGB carry cliffs at 256 m contours AND underwater SRTM ocean seams!
+fn sample_terrarium_m(uv: vec2<f32>, dem_layer: i32) -> f32 {
+    let dims_u = textureDimensions(tile_atlas);
+    let dims = vec2<f32>(f32(dims_u.x), f32(dims_u.y));
+    let max_c = vec2<i32>(i32(dims_u.x) - 1, i32(dims_u.y) - 1);
+    let fcoord = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * (dims - vec2<f32>(1.0));
+    let i0 = clamp(vec2<i32>(floor(fcoord)), vec2<i32>(0, 0), max_c);
+    let i1 = clamp(i0 + vec2<i32>(1, 1), vec2<i32>(0, 0), max_c);
+    let f = fract(fcoord);
+    let h00 = max(decode_terrarium_m(textureLoad(tile_atlas, vec2<i32>(i0.x, i0.y), dem_layer, 0).rgb), 0.0);
+    let h10 = max(decode_terrarium_m(textureLoad(tile_atlas, vec2<i32>(i1.x, i0.y), dem_layer, 0).rgb), 0.0);
+    let h01 = max(decode_terrarium_m(textureLoad(tile_atlas, vec2<i32>(i0.x, i1.y), dem_layer, 0).rgb), 0.0);
+    let h11 = max(decode_terrarium_m(textureLoad(tile_atlas, vec2<i32>(i1.x, i1.y), dem_layer, 0).rgb), 0.0);
+    let hx0 = mix(h00, h10, f.x);
+    let hx1 = mix(h01, h11, f.x);
+    return clamp(mix(hx0, hx1, f.y), 0.0, 9000.0);
+}
+
 @vertex
 fn patch_vs(in: PlanetVsIn) -> PatchVsOut {
     let u = in.position.x;
@@ -817,7 +837,7 @@ fn patch_vs(in: PlanetVsIn) -> PatchVsOut {
     let so = sin(lon);
     let p_unit = vec3<f32>(cl * co, cl * so, sl);
 
-    // Sample real Terrarium DEM height if available on GPU atlas, else subtle physical skirt/offset
+    // Sample bit-exact Terrarium DEM height if available on GPU atlas, else subtle radial bias
     var elev_norm: f32 = 0.00018; // micro radial bias above base sphere so zero Z-fighting!
     if (patch_u.atlas_params.z > 0.5) {
         let dem_uv = vec2<f32>(
@@ -825,9 +845,8 @@ fn patch_vs(in: PlanetVsIn) -> PatchVsOut {
             mix(patch_u.dem_uv.y, patch_u.dem_uv.w, v)
         );
         let dem_layer = i32(patch_u.atlas_params.y);
-        let dem_rgb = textureSampleLevel(tile_atlas, clamp_sampler, dem_uv, dem_layer, 0.0).rgb;
-        let elev_m = clamp(decode_terrarium_m(dem_rgb), -11000.0, 9000.0);
-        elev_norm += max(elev_m, 0.0) * patch_u.atlas_params.w;
+        let elev_m = sample_terrarium_m(dem_uv, dem_layer);
+        elev_norm += elev_m * patch_u.atlas_params.w;
     }
     elev_norm -= is_skirt * patch_u.patch_flags.y;
 
@@ -864,8 +883,12 @@ fn patch_fs(in: PatchVsOut) -> @location(0) vec4<f32> {
     let albedo_srgb = textureSample(tile_atlas, clamp_sampler, img_uv, img_layer).rgb;
     let albedo = pow(max(albedo_srgb, vec3<f32>(0.0)), vec3<f32>(2.2));
 
-    // Finite-difference Terrarium DEM shaded relief normal!
-    if (patch_u.atlas_params.z > 0.5) {
+    let is_earth = body_kind > 0.5 && body_kind < 1.5;
+    let ocean_mask = select(0.0, clamp((albedo.b - max(albedo.r, albedo.g) * 1.04) * 5.0, 0.0, 1.0), is_earth);
+
+    // Bit-exact finite-difference Terrarium DEM shaded relief normal (land only — ocean stays glass-smooth
+    // with ZERO SRTM bathymetry seam artifacts!)
+    if (patch_u.atlas_params.z > 0.5 && ocean_mask < 0.92) {
         let eps = 0.008;
         let dem_layer = i32(patch_u.atlas_params.y);
         let du = vec2<f32>(
@@ -884,14 +907,14 @@ fn patch_fs(in: PatchVsOut) -> @location(0) vec4<f32> {
             mix(patch_u.dem_uv.x, patch_u.dem_uv.z, in.local_uv.x),
             mix(patch_u.dem_uv.y, patch_u.dem_uv.w, clamp(in.local_uv.y + eps, 0.0, 1.0))
         );
-        let hr = decode_terrarium_m(textureSampleLevel(tile_atlas, clamp_sampler, du, dem_layer, 0.0).rgb);
-        let hl = decode_terrarium_m(textureSampleLevel(tile_atlas, clamp_sampler, dl, dem_layer, 0.0).rgb);
-        let hn = decode_terrarium_m(textureSampleLevel(tile_atlas, clamp_sampler, dn, dem_layer, 0.0).rgb);
-        let hs = decode_terrarium_m(textureSampleLevel(tile_atlas, clamp_sampler, ds, dem_layer, 0.0).rgb);
+        let hr = sample_terrarium_m(du, dem_layer);
+        let hl = sample_terrarium_m(dl, dem_layer);
+        let hn = sample_terrarium_m(dn, dem_layer);
+        let hs = sample_terrarium_m(ds, dem_layer);
         let p_u = normalize(in.body_pos_unit);
         let east_w = normalize((body.rot_icrs * vec4<f32>(normalize(vec3<f32>(-p_u.y, p_u.x, 0.0001)), 0.0)).xyz);
         let north_w = normalize(cross(n, east_w));
-        let slope_scale = 0.00045;
+        let slope_scale = 0.00055 * (1.0 - ocean_mask);
         n = normalize(n + east_w * ((hl - hr) * slope_scale) + north_w * ((hs - hn) * slope_scale));
     }
 
@@ -900,8 +923,7 @@ fn patch_fs(in: PatchVsOut) -> @location(0) vec4<f32> {
     let diffuse = max(ndotl, 0.0);
     var surface = albedo * (diffuse * 1.48 + 0.02);
 
-    if (body_kind > 0.5 && body_kind < 1.5) {
-        let ocean_mask = clamp((albedo.b - max(albedo.r, albedo.g) * 1.04) * 5.0, 0.0, 1.0);
+    if (is_earth) {
         let h_vec = normalize(l + v);
         let spec = pow(max(dot(n, h_vec), 0.0), 56.0) * ocean_mask * 0.58 * smoothstep(0.0, 0.15, ndotl);
         surface += vec3<f32>(spec);
