@@ -1666,7 +1666,7 @@ impl BrahmandRenderer {
                                         img_layer as f32,
                                         dem_layer,
                                         has_dem,
-                                        (2.5 / r_eq) as f32, // gentle physical relief scaling
+                                        (3.0 / r_eq) as f32, // crisp 3D mountain/valley relief scaling
                                     ],
                                     body_center_virt: [
                                         virt_center.x,
@@ -2109,12 +2109,6 @@ impl BrahmandRenderer {
                             lm.distance_mpc * sd,
                         ];
                         if let Some((sx, sy, _)) = project_cosmic(pt, cam_pos_mpc, 150.0) {
-                            let too_close = projections
-                                .iter()
-                                .any(|p| (p.screen_x - sx).abs() < 260.0 && (p.screen_y - sy).abs() < 22.0);
-                            if too_close || sx > (self.width as f32 - 360.0) {
-                                continue;
-                            }
                             projections.push(ScreenProjection {
                                 naif_id: -201 - idx as i32,
                                 name: format!("{} · {:.1} Mpc · z={:.4}", lm.name, lm.distance_mpc, lm.redshift_z),
@@ -2397,35 +2391,30 @@ impl BrahmandRenderer {
                 draw_planets.push((slot_id, dist_v));
             }
             if let Some((sx, sy)) = project_pt(p_virt) {
-                let too_close = projections
-                    .iter()
-                    .any(|pr| (pr.screen_x - sx).abs() < 220.0 && (pr.screen_y - sy).abs() < 22.0);
-                if !too_close && sx < vp_w - 340.0 {
-                    let sp = SpeedTelemetry::from_m_s(DVec3::from_array(p.vel_m_s).length());
-                    let hz_tag = if p.in_habitable_zone { " [HZ]" } else { "" };
-                    projections.push(ScreenProjection {
-                        naif_id: -301 - idx as i32,
-                        name: format!(
-                            "{}{} · {:.2} R⊕ · {}",
-                            p.name,
-                            hz_tag,
-                            p.radius_earth,
-                            sp.format_dual_kmh_mph()
-                        ),
-                        screen_x: sx,
-                        screen_y: sy,
-                        distance_m: p.semi_major_axis_au * AU_METERS,
-                        apparent_radius_px: 3.0,
-                        apparent_magnitude: 0.0,
-                        accent_rgb: if p.in_habitable_zone {
-                            [127, 217, 107]
-                        } else if p.eq_temp_k > 650.0 {
-                            [251, 146, 60]
-                        } else {
-                            [125, 211, 252]
-                        },
-                    });
-                }
+                let sp = SpeedTelemetry::from_m_s(DVec3::from_array(p.vel_m_s).length());
+                let hz_tag = if p.in_habitable_zone { " [HZ]" } else { "" };
+                projections.push(ScreenProjection {
+                    naif_id: -301 - idx as i32,
+                    name: format!(
+                        "{}{} · {:.2} R⊕ · {}",
+                        p.name,
+                        hz_tag,
+                        p.radius_earth,
+                        sp.format_dual_kmh_mph()
+                    ),
+                    screen_x: sx,
+                    screen_y: sy,
+                    distance_m: p.semi_major_axis_au * AU_METERS,
+                    apparent_radius_px: 3.0,
+                    apparent_magnitude: 0.0,
+                    accent_rgb: if p.in_habitable_zone {
+                        [127, 217, 107]
+                    } else if p.eq_temp_k > 650.0 {
+                        [251, 146, 60]
+                    } else {
+                        [125, 211, 252]
+                    },
+                });
             }
         }
         draw_planets.sort_by(|a, b| b.1.total_cmp(&a.1));

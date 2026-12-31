@@ -1,7 +1,7 @@
 //! Spatial Glassmorphism v3 HUD — Dark (`Luminous Sage #7FD96B`, `D01`) & Light (`Botanical Grove #2E6F2B`, `D02`)
 //! + 1:1 AU Scientific Reticles + `F03` Ava `MemKernel [U] > [T] > [A]` Trust-Ring Inspector.
 
-use egui::{Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, RichText, Stroke};
+use egui::{Color32, CornerRadius, FontId, Frame, Margin, Pos2, RichText, Stroke};
 
 use brahmand_kernel::{
     AU_METERS, BackupDestinationKind, BodyMotionTelemetry, CURATED_WORLD_OBSERVER_PRESETS,
@@ -315,11 +315,25 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
     let modal_open = state.show_memkernel_inspector || state.active_overlay != UniverseOverlay::None;
     let bg_painter = ctx.layer_painter(egui::LayerId::background());
     if !modal_open {
+    let vp_left = if state.show_hud_panels { 256.0 } else { 14.0 };
+    let vp_right = if state.show_hud_panels {
+        (screen_rect.width() - 344.0).max(vp_left + 120.0)
+    } else {
+        screen_rect.width() - 14.0
+    };
+    let vp_top = if state.show_hud_panels { 72.0 } else { 14.0 };
+    let vp_bottom = if state.show_hud_panels {
+        (screen_rect.height() - 80.0).max(vp_top + 120.0)
+    } else {
+        screen_rect.height() - 14.0
+    };
+    let mut placed_boxes: Vec<egui::Rect> = Vec::with_capacity(state.projections.len());
+
     for proj in state.projections {
-        if proj.screen_x < 10.0
-            || proj.screen_x > screen_rect.width() - 10.0
-            || proj.screen_y < 10.0
-            || proj.screen_y > screen_rect.height() - 10.0
+        if proj.screen_x < vp_left
+            || proj.screen_x > vp_right
+            || proj.screen_y < vp_top
+            || proj.screen_y > vp_bottom
         {
             continue;
         }
@@ -348,17 +362,43 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
             } else {
                 format!("{} · {:.0} km", proj.name, proj.distance_m / 1_000.0)
             };
-            bg_painter.text(
-                Pos2::new(pos.x + 14.0, pos.y - 6.0),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::monospace(10.5),
-                if proj.naif_id == state.selected_body {
-                    sage_space
-                } else {
-                    Color32::from_rgba_unmultiplied(234, 242, 250, 225)
-                },
-            );
+            let txt_col = if proj.naif_id == state.selected_body {
+                sage_space
+            } else {
+                Color32::from_rgba_unmultiplied(234, 242, 250, 228)
+            };
+            let galley = bg_painter.layout_no_wrap(label, FontId::monospace(10.5), txt_col);
+            let sz = galley.size();
+            // Place cleanly inside `[vp_left, vp_right]` — automatically flip left near the right HUD edge!
+            let label_x = if pos.x + 14.0 + sz.x <= vp_right {
+                pos.x + 14.0
+            } else {
+                (pos.x - 14.0 - sz.x).max(vp_left)
+            };
+            // Greedy 2D bounding-box de-overlap with vertical nudging so zero labels collide!
+            let mut chosen_rect: Option<egui::Rect> = None;
+            for dy in [0.0_f32, -18.0, 18.0, -36.0, 36.0, -54.0, 54.0, -72.0, 72.0] {
+                let top_y = (pos.y - sz.y * 0.5 - 2.0 + dy).clamp(vp_top, (vp_bottom - sz.y).max(vp_top));
+                let cand = egui::Rect::from_min_size(Pos2::new(label_x, top_y), sz);
+                let padded = cand.expand2(egui::Vec2::new(6.0, 3.0));
+                if !placed_boxes.iter().any(|b| b.intersects(padded)) {
+                    chosen_rect = Some(cand);
+                    placed_boxes.push(padded);
+                    break;
+                }
+            }
+            if let Some(rect) = chosen_rect {
+                // Draw subtle hairline leader if label was nudged away from a crowded star/planet
+                let mid_y = rect.center().y;
+                if (mid_y - pos.y).abs() > 10.0 {
+                    let attach_x = if rect.min.x >= pos.x { rect.min.x - 3.0 } else { rect.max.x + 3.0 };
+                    bg_painter.line_segment(
+                        [pos, Pos2::new(attach_x, mid_y)],
+                        Stroke::new(0.8, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 120)),
+                    );
+                }
+                bg_painter.galley(rect.min, galley, txt_col);
+            }
         }
     }
 

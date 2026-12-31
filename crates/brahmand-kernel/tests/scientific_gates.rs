@@ -1783,6 +1783,41 @@ fn m5_quadtree_cdlod_terrarium_dem_and_lru_tile_cache() {
         .is_empty();
     let z_low = qt.deepest_active_zoom();
     assert!(has_low && z_low >= 17, "Expected street zoom >= 17 at 80 m altitude, got z={z_low}");
+    // Verify center-of-screen priority: first selected patch is always the highest-alignment center patch!
+    let sel = qt.selected_patches();
+    assert!(
+        sel.len() >= 2 && sel[0].center_view_cos >= sel[sel.len() - 1].center_view_cos - 1e-6,
+        "Center-first sorting failed: first cos={:.6}, last cos={:.6}",
+        sel[0].center_view_cos,
+        sel[sel.len() - 1].center_view_cos
+    );
+
+    // 3b. Exact Web Mercator (`EPSG:3857`) inverse latitude accuracy (`< 1e-6 deg` vs exact tile pixel formula!)
+    // At z=1, y=0 spans lat=[0°, +85.05112878°]; midpoint v=0.5 in Web Mercator Y is 66.51326044°, NOT linear 42.53°!
+    let wm_tile = TileKey { body_naif_id: NAIF_EARTH, layer: TileLayerKind::EarthSatelliteEsri, z: 1, x: 1, y: 0 };
+    let (wm_min, wm_max, _, _) = brahmand_kernel::tile_geographic_bounds_deg(&wm_tile);
+    let mid_lat = brahmand_kernel::web_mercator_interp_lat_deg(wm_min, wm_max, 0.5);
+    let exact_z2_y1_north = (std::f64::consts::PI * (1.0 - 2.0 * 1.0 / 4.0)).sinh().atan().to_degrees();
+    assert!(
+        (mid_lat - exact_z2_y1_north).abs() < 1e-6,
+        "Web Mercator inverse latitude mismatch: got {mid_lat:.8}°, expected {exact_z2_y1_north:.8}°"
+    );
+    // Round-trip exact GPS coordinates for Kochi (9.9312°N) & Mount Everest (27.9881°N) at z=3!
+    for &gps_lat in &[9.9312_f64, 27.9881_f64, -33.8688_f64] {
+        let n = 8.0_f64; // z = 3
+        let lat_r = gps_lat.to_radians();
+        let y_exact = (1.0 - (lat_r.tan() + 1.0 / lat_r.cos()).ln() / std::f64::consts::PI) * 0.5 * n;
+        let ty = y_exact.floor() as u32;
+        let v_frac = y_exact - (ty as f64);
+        let k = TileKey { body_naif_id: NAIF_EARTH, layer: TileLayerKind::EarthSatelliteEsri, z: 3, x: 5, y: ty };
+        let (tmin, tmax, _, _) = brahmand_kernel::tile_geographic_bounds_deg(&k);
+        let recovered = brahmand_kernel::web_mercator_interp_lat_deg(tmin, tmax, v_frac);
+        assert!(
+            (recovered - gps_lat).abs() < 1e-6,
+            "GPS lat {gps_lat}° Web Mercator round-trip error = {:.8}°",
+            (recovered - gps_lat).abs()
+        );
+    }
 
     // 4. Deterministic Offline LRU Tile Cache + Ancestor Fallback + Strict Budget Eviction (0 network calls!)
     let mut fixture = OfflineFixtureTransport::new();

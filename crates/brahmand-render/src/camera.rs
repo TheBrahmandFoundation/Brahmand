@@ -193,6 +193,44 @@ impl UniverseCamera {
         };
     }
 
+    /// Focus any planetary body (`Earth`, `Moon`, `Mars`, `Mercury`, etc.) directly over geodetic
+    /// `(lat_deg, lon_deg)` at `altitude_m` above `body_radius_m`, with optional oblique offset
+    /// (`lat_offset_deg` shifts the camera southward/northward slightly to view mountain/crater relief!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn focus_body_location(
+        &mut self,
+        naif_id: i32,
+        lat_deg: f64,
+        lon_deg: f64,
+        body_icrf_to_bf: [[f64; 3]; 3],
+        body_radius_m: f64,
+        altitude_m: f64,
+    ) {
+        let lat = lat_deg.to_radians();
+        let lon = lon_deg.to_radians();
+        let (sl, cl) = lat.sin_cos();
+        let (so, co) = lon.sin_cos();
+        let pt_bf = DVec3::new(cl * co, cl * so, sl);
+        let pt_icrs = mat3_dvec(transpose3(body_icrf_to_bf), pt_bf).normalize();
+
+        let eps = 23.439_291_1_f64.to_radians();
+        let ecl_up = DVec3::new(0.0, -eps.sin(), eps.cos()).normalize();
+        let ecl_x = DVec3::X;
+        let ecl_y = ecl_up.cross(ecl_x).normalize();
+
+        let pitch_rad = pt_icrs.dot(ecl_up).clamp(-0.995, 0.995).asin();
+        let yaw_rad = pt_icrs.dot(ecl_y).atan2(pt_icrs.dot(ecl_x));
+        let dist = (body_radius_m + altitude_m.max(10.0)).max(body_radius_m + 10.0);
+
+        self.desired_distance_m = dist;
+        self.mode = CameraMode::TargetOrbit {
+            target_naif_id: naif_id,
+            distance_m: dist,
+            yaw_rad,
+            pitch_rad,
+        };
+    }
+
     /// Project a geodetic Earth surface point (`ObserverLocation`) from `WGS84 ECEF -> ICRS`
     /// onto screen pixel coordinates `(x, y)` if visible on the camera-facing hemisphere of Earth.
     pub fn project_earth_surface_point(

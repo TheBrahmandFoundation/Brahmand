@@ -619,8 +619,9 @@ fn planet_fs(in: PlanetVsOut) -> @location(0) vec4<f32> {
 
         let terminator_warmth = exp(-abs(ndotl) * 10.0) * shadow_factor;
         let cloud_col = mix(vec3<f32>(0.96, 0.98, 1.0), vec3<f32>(1.0, 0.62, 0.34), terminator_warmth * 0.65);
-        // Gently fade global cloud veil at street/city altitude so high-res satellite terrain stays clear!
-        let cloud_opacity = clouds * 0.84 * smoothstep(0.004, 0.14, alt_norm);
+        // Gently fade global cloud veil when zooming below 2,500 km altitude (z >= 5) like Google Earth
+        // so cities, coastlines & mountain ranges stay crystal clear!
+        let cloud_opacity = clouds * 0.84 * smoothstep(0.04, 0.39, alt_norm);
         surface = mix(surface + vec3<f32>(spec), cloud_col * (diffuse_raw * shadow_factor * 1.35 + 0.012), cloud_opacity);
 
         let night_mask = (1.0 - smoothstep(-0.18, 0.06, ndotl)) * (1.0 - cloud_opacity * 0.55) * body.extra_params.z;
@@ -794,8 +795,20 @@ fn patch_vs(in: PlanetVsIn) -> PatchVsOut {
     let lon_min = patch_u.lat_lon_rad.z;
     let lon_max = patch_u.lat_lon_rad.w;
 
-    // v = 0 -> North edge (lat_max), v = 1 -> South edge (lat_min)
-    let lat = mix(lat_max, lat_min, v);
+    // Exact Web Mercator (EPSG:3857) latitude interpolation when `patch_flags.x > 0.5`
+    // (`v = 0 -> North edge lat_max`, `v = 1 -> South edge lat_min`), eliminating any N-S GPS
+    // distortion on Esri World Imagery & AWS Terrarium DEM tiles across z = 0..18!
+    var lat: f32;
+    if (patch_u.patch_flags.x > 0.5) {
+        let l_max = clamp(lat_max, -1.4844222, 1.4844222);
+        let l_min = clamp(lat_min, -1.4844222, 1.4844222);
+        let merc_max = log(tan(0.78539816 + 0.5 * l_max));
+        let merc_min = log(tan(0.78539816 + 0.5 * l_min));
+        let merc_y = mix(merc_max, merc_min, v);
+        lat = 2.0 * atan(exp(merc_y)) - 1.5707963;
+    } else {
+        lat = mix(lat_max, lat_min, v);
+    }
     let lon = mix(lon_min, lon_max, u);
 
     let cl = cos(lat);
@@ -900,9 +913,11 @@ fn patch_fs(in: PatchVsOut) -> @location(0) vec4<f32> {
 
     let atmo_strength = body.atmo_color_strength.w;
     if (atmo_strength > 0.001) {
+        let alt_norm = body.zoom_params.x;
+        let haze_vis = smoothstep(0.003, 0.25, alt_norm);
         let fresnel = pow(1.0 - ndotv, 3.6);
         let day_limb = smoothstep(-0.22, 0.35, ndotl);
-        surface += body.atmo_color_strength.rgb * fresnel * day_limb * atmo_strength * 1.45;
+        surface += body.atmo_color_strength.rgb * fresnel * day_limb * atmo_strength * 1.45 * haze_vis;
     }
 
     return vec4<f32>(aces_tonemap(surface), patch_u.patch_flags.z);

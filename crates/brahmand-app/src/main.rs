@@ -565,6 +565,14 @@ fn main() {
         pollster::block_on(overnight_verify::run_overnight_visual_verify_captures(&out_dir));
         return;
     }
+    if let Some(pos) = args.iter().position(|a| a == "--verify-live-zoom") {
+        let out_dir = args
+            .get(pos + 1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("artifacts/live-zoom-verify-20270101"));
+        pollster::block_on(overnight_verify::run_live_zoom_verify_captures(&out_dir));
+        return;
+    }
 
     let event_loop = EventLoop::new().expect("create winit event loop");
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -2048,7 +2056,7 @@ impl ApplicationHandler for BrahmandDesktopApp {
             Arc::new(StrictAllowlistCurlTransport::new(8)),
             initial_tier,
             brahmand_config_dir().map(|d| d.join("tile_cache")),
-            2,
+            4,
         );
         let governor = FrameTimeGovernor::new(initial_tier, true);
 

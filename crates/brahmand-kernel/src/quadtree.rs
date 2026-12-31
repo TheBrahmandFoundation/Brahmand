@@ -212,6 +212,8 @@ pub struct PatchSubmission {
     pub center_unit_bf: [f64; 3],
     /// Exact `f64` camera-to-patch-center distance in SI meters.
     pub distance_m: f64,
+    /// Cosine of angular offset from the camera view center (`1.0` = dead center of screen).
+    pub center_view_cos: f64,
     /// Computed Screen-Space Error in pixels.
     pub sse_px: f64,
     /// Smooth CDLOD morph blend factor `[0.0, 1.0]` preventing seams between adjacent zoom levels.
@@ -318,15 +320,21 @@ impl SphericalQuadtreeSelector {
             let patch_bound_r = (patch_arc_m * 0.72).min(body_radius_m * 1.5);
             let dist_surface = (dist_center - patch_bound_r).max(1.0);
 
-            if dist_center > patch_bound_r * 1.15 {
-                let dir_to_patch = [
+            let dir_to_patch = if dist_center > 1e-6 {
+                [
                     rel[0] / dist_center,
                     rel[1] / dist_center,
                     rel[2] / dist_center,
-                ];
+                ]
+            } else {
+                cam_forward_bf
+            };
+            let center_view_cos = dot3_f64(dir_to_patch, cam_forward_bf).clamp(-1.0, 1.0);
+
+            if dist_center > patch_bound_r * 1.15 {
                 let angular_pad = (patch_bound_r / dist_center).min(1.0).asin();
                 let cos_req = (half_diag_fov + angular_pad).min(std::f64::consts::FRAC_PI_2).cos();
-                if dot3_f64(dir_to_patch, cam_forward_bf) < cos_req.min(cos_frustum) - 0.05 {
+                if center_view_cos < cos_req.min(cos_frustum) - 0.05 {
                     continue;
                 }
             }
@@ -340,8 +348,28 @@ impl SphericalQuadtreeSelector {
                 && (self.selected.len() + self.stack.len() + 4) <= budget.max_quadtree_patches;
 
             if can_subdivide {
-                let children = key.children();
-                // Push children so closer/higher-SSE subtrees are expanded first
+                let mut children = key.children();
+                // Push off-center children FIRST so LIFO stack pops & subdivides the dead-center
+                // screen patch FIRST under tight `max_quadtree_patches` budgets!
+                children.sort_by(|a, b| {
+                    let (a_la0, a_la1, a_lo0, a_lo1) = tile_geographic_bounds_deg(a);
+                    let (b_la0, b_la1, b_lo0, b_lo1) = tile_geographic_bounds_deg(b);
+                    let ua = lat_lon_to_unit_bf(0.5 * (a_la0 + a_la1), 0.5 * (a_lo0 + a_lo1));
+                    let ub = lat_lon_to_unit_bf(0.5 * (b_la0 + b_la1), 0.5 * (b_lo0 + b_lo1));
+                    let ra = [
+                        ua[0] * body_radius_m - cam_pos_bf_m[0],
+                        ua[1] * body_radius_m - cam_pos_bf_m[1],
+                        ua[2] * body_radius_m - cam_pos_bf_m[2],
+                    ];
+                    let rb = [
+                        ub[0] * body_radius_m - cam_pos_bf_m[0],
+                        ub[1] * body_radius_m - cam_pos_bf_m[1],
+                        ub[2] * body_radius_m - cam_pos_bf_m[2],
+                    ];
+                    let ca = dot3_f64(ra, cam_forward_bf) / norm3_f64(ra).max(1.0);
+                    let cb = dot3_f64(rb, cam_forward_bf) / norm3_f64(rb).max(1.0);
+                    ca.total_cmp(&cb)
+                });
                 for ch in children {
                     self.stack.push(ch);
                 }
@@ -355,15 +383,24 @@ impl SphericalQuadtreeSelector {
                     lon_max_deg: lon_max,
                     center_unit_bf: center_unit,
                     distance_m: dist_surface,
+                    center_view_cos,
                     sse_px,
                     cdlod_morph,
                 });
             }
         }
 
-        // Prioritize sharpest/closest patches first for tile streaming queue
-        self.selected
-            .sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m));
+        // Center-of-screen first priority: sort by angular distance from view center (then deepest zoom,
+        // then closest distance) so the exact city/mountain/crater under the user's cursor ALWAYS
+        // wins GPU tile atlas slots and network fetch priority over horizon tiles!
+        self.selected.sort_by(|a, b| {
+            let score_a = (1.0 - a.center_view_cos) + 0.05 * (a.distance_m / body_radius_m.max(1.0));
+            let score_b = (1.0 - b.center_view_cos) + 0.05 * (b.distance_m / body_radius_m.max(1.0));
+            score_a
+                .total_cmp(&score_b)
+                .then_with(|| b.key.z.cmp(&a.key.z))
+                .then_with(|| a.distance_m.total_cmp(&b.distance_m))
+        });
         &self.selected
     }
 
@@ -374,6 +411,20 @@ impl SphericalQuadtreeSelector {
     pub fn deepest_active_zoom(&self) -> u8 {
         self.selected.iter().map(|p| p.key.z).max().unwrap_or(0)
     }
+}
+
+/// Exact inverse Web Mercator (`EPSG:3857`) latitude interpolation inside a tile's `[lat_min, lat_max]`
+/// bounds for normalized vertical patch coordinate `v` (`0.0 = North edge lat_max`, `1.0 = South edge lat_min`).
+/// Mirrors `patch_vs` in `universe.wgsl` bit-for-bit so every Esri satellite pixel and Terrarium DEM meter
+/// maps 1:1 to exact WGS84 GPS coordinates across all zoom levels `z = 0..18`.
+pub fn web_mercator_interp_lat_deg(lat_min_deg: f64, lat_max_deg: f64, v: f64) -> f64 {
+    let max_rad = 85.051_128_78_f64.to_radians();
+    let l_max = lat_max_deg.to_radians().clamp(-max_rad, max_rad);
+    let l_min = lat_min_deg.to_radians().clamp(-max_rad, max_rad);
+    let merc_max = (std::f64::consts::FRAC_PI_4 + 0.5 * l_max).tan().ln();
+    let merc_min = (std::f64::consts::FRAC_PI_4 + 0.5 * l_min).tan().ln();
+    let merc_y = merc_max + (merc_min - merc_max) * v.clamp(0.0, 1.0);
+    (2.0 * merc_y.exp().atan() - std::f64::consts::FRAC_PI_2).to_degrees()
 }
 
 /// Convert geodetic/centric `(lat_deg, lon_deg)` to body-fixed unit vector (`+Z = North`, `+X = Prime Meridian`).

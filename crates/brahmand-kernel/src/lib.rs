@@ -108,7 +108,7 @@ pub use onboarding::{
 pub use quadtree::{
     PatchSubmission, SphericalQuadtreeSelector, TileKey, TileLayerKind,
     decode_terrarium_elevation_m, encode_terrarium_rgb, lat_lon_to_unit_bf,
-    tile_geographic_bounds_deg, tile_url_for_key,
+    tile_geographic_bounds_deg, tile_url_for_key, web_mercator_interp_lat_deg,
 };
 pub use telemetry::{
     BodyMotionTelemetry, CosmicMotionTelemetry, KM_S_TO_KM_H, KM_S_TO_MPH, M_S_TO_KM_H,
