@@ -250,15 +250,27 @@ pub struct ConfirmedExoplanet {
     pub pl_name: String,
     pub hostname: String,
     #[serde(default)]
+    pub sy_snum: Option<u32>,
+    #[serde(default)]
+    pub sy_pnum: Option<u32>,
+    #[serde(default)]
     pub sy_dist: Option<f64>,
     #[serde(default)]
     pub pl_orbper: Option<f64>,
+    #[serde(default)]
+    pub pl_orbsmax: Option<f64>,
+    #[serde(default)]
+    pub pl_orbeccen: Option<f64>,
+    #[serde(default)]
+    pub pl_orbincl: Option<f64>,
     #[serde(default)]
     pub pl_rade: Option<f64>,
     #[serde(default)]
     pub pl_bmasse: Option<f64>,
     #[serde(default)]
     pub pl_bmassj: Option<f64>,
+    #[serde(default)]
+    pub pl_dens: Option<f64>,
     #[serde(default)]
     pub pl_trandep: Option<f64>,
     #[serde(default)]
@@ -268,11 +280,21 @@ pub struct ConfirmedExoplanet {
     #[serde(default)]
     pub pl_eqt: Option<f64>,
     #[serde(default)]
+    pub pl_insol: Option<f64>,
+    #[serde(default)]
+    pub st_spectype: Option<String>,
+    #[serde(default)]
     pub st_rad: Option<f64>,
     #[serde(default)]
     pub st_teff: Option<f64>,
     #[serde(default)]
     pub st_mass: Option<f64>,
+    #[serde(default)]
+    pub st_lum: Option<f64>,
+    #[serde(default)]
+    pub st_age: Option<f64>,
+    #[serde(default)]
+    pub st_met: Option<f64>,
     #[serde(default)]
     pub ra: Option<f64>,
     #[serde(default)]
@@ -281,6 +303,391 @@ pub struct ConfirmedExoplanet {
     pub discoverymethod: Option<String>,
     #[serde(default)]
     pub disc_year: Option<i32>,
+    #[serde(default)]
+    pub disc_facility: Option<String>,
+}
+
+/// Real planetary-system grouping of confirmed exoplanets around a single host star (`4,877` systems).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExoplanetHostSystem {
+    pub hostname: String,
+    pub ra_deg: f64,
+    pub dec_deg: f64,
+    pub distance_pc: f64,
+    pub distance_ly: f64,
+    pub star_count: u32,
+    pub spectral_type: String,
+    pub st_teff_k: f64,
+    pub st_rad_solar: f64,
+    pub st_mass_solar: f64,
+    pub st_lum_log10_solar: f64,
+    pub st_age_gyr: Option<f64>,
+    pub st_met_dex: Option<f64>,
+    /// Indices into the flat `ExoplanetSystemCatalog::planets` vector sorted by semi-major axis.
+    pub planet_indices: Vec<usize>,
+    pub has_habitable_zone_planet: bool,
+    pub has_earth_sized_planet: bool,
+}
+
+impl ExoplanetHostSystem {
+    /// Exact 3D heliocentric ICRS position in parsecs.
+    pub fn icrs_position_pc(&self) -> [f64; 3] {
+        let ra = self.ra_deg.to_radians();
+        let dec = self.dec_deg.to_radians();
+        let (sd, cd) = dec.sin_cos();
+        let (sr, cr) = ra.sin_cos();
+        [
+            self.distance_pc * cd * cr,
+            self.distance_pc * cd * sr,
+            self.distance_pc * sd,
+        ]
+    }
+
+    /// Exact 3D heliocentric ICRS position in SI meters.
+    pub fn icrs_position_m(&self) -> [f64; 3] {
+        let p = self.icrs_position_pc();
+        [
+            p[0] * PARSEC_METERS,
+            p[1] * PARSEC_METERS,
+            p[2] * PARSEC_METERS,
+        ]
+    }
+
+    /// Exact Kopparapu (2013) conservative Habitable Zone `(inner_au, outer_au)` from stellar luminosity & Teff.
+    pub fn habitable_zone_au(&self) -> (f64, f64) {
+        let l_sun = 10.0_f64.powf(self.st_lum_log10_solar.clamp(-5.0, 5.0));
+        let t_star = (self.st_teff_k.clamp(2_600.0, 7_200.0) - 5_780.0) / 1_000.0;
+        let s_inner = (1.107 + 1.332e-1 * t_star + 1.580e-2 * t_star * t_star).clamp(0.55, 2.2);
+        let s_outer = (0.356 + 6.171e-2 * t_star + 1.698e-3 * t_star * t_star).clamp(0.18, 0.9);
+        ((l_sun / s_inner).sqrt(), (l_sun / s_outer).sqrt())
+    }
+}
+
+/// Filter presets for the interactive `6,488`-planet / `4,877`-system Explorer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExoplanetFilterPreset {
+    All,
+    HabitableZone,
+    EarthSized,
+    Nearest,
+    MultiPlanet,
+}
+
+/// Indexed catalog of all confirmed NASA exoplanets (`6,488`) grouped into host systems (`4,877`).
+#[derive(Debug, Clone)]
+pub struct ExoplanetSystemCatalog {
+    pub planets: Vec<ConfirmedExoplanet>,
+    pub systems: Vec<ExoplanetHostSystem>,
+    by_hostname: BTreeMap<String, usize>,
+}
+
+/// Exact IAU 2015 nominal solar GM (`m^3 / s^2`).
+const SOLAR_GM_M3_S2: f64 = 1.327_124_400_419_393_8e20;
+/// Exact IAU 2012 Astronomical Unit in meters.
+const AU_M: f64 = 149_597_870_700.0;
+/// Exact parsec -> light-year conversion (`3.261563777167433`).
+pub const LY_PER_PARSEC: f64 = 3.261_563_777_167_433;
+
+/// Compute effective semi-major axis in AU: uses authoritative `pl_orbsmax`, falling back to
+/// exact Kepler's 3rd Law `a = (M_star * P_yr^2)^(1/3)` when `pl_orbsmax` is missing.
+pub fn exoplanet_semi_major_axis_au(p: &ConfirmedExoplanet) -> Option<f64> {
+    if let Some(a) = p.pl_orbsmax
+        && a.is_finite()
+        && a > 1e-5
+    {
+        return Some(a);
+    }
+    let period_days = p.pl_orbper.filter(|v| v.is_finite() && *v > 0.01)?;
+    let p_yr = period_days / 365.256_363;
+    let m_star = p.st_mass.filter(|m| m.is_finite() && *m > 0.04).unwrap_or(1.0);
+    Some((m_star * p_yr * p_yr).cbrt())
+}
+
+/// Compute exact Keplerian vis-viva instantaneous orbital speed (`m/s`) at orbital radius `r_au`.
+pub fn exoplanet_vis_viva_speed_m_s(
+    st_mass_solar: f64,
+    semi_major_axis_au: f64,
+    radius_au: f64,
+) -> f64 {
+    let mu = SOLAR_GM_M3_S2 * st_mass_solar.clamp(0.05, 100.0);
+    let a_m = (semi_major_axis_au.max(1e-5)) * AU_M;
+    let r_m = (radius_au.max(1e-5)) * AU_M;
+    let v2 = mu * (2.0 / r_m - 1.0 / a_m);
+    v2.max(0.0).sqrt()
+}
+
+/// Compute exact 3D Keplerian orbital position `(pos_au, vel_m_s, radius_au)` for an exoplanet at `jd_tdb`.
+pub fn exoplanet_kepler_state_at_jd(
+    p: &ConfirmedExoplanet,
+    jd_tdb: f64,
+    orbit_phase_seed_idx: usize,
+) -> ([f64; 3], [f64; 3], f64) {
+    let a_au = exoplanet_semi_major_axis_au(p).unwrap_or(0.5);
+    let e = p.pl_orbeccen.filter(|v| v.is_finite()).unwrap_or(0.0).clamp(0.0, 0.92);
+    let m_star = p.st_mass.filter(|m| m.is_finite() && *m > 0.04).unwrap_or(1.0);
+    let period_days = p
+        .pl_orbper
+        .filter(|v| v.is_finite() && *v > 0.01)
+        .unwrap_or_else(|| (a_au.powi(3) / m_star).sqrt() * 365.256_363);
+
+    // Phase anchored to real `pl_tranmid` when available, else deterministic mean anomaly at J2000.
+    let epoch_ref = p.pl_tranmid.filter(|v| v.is_finite()).unwrap_or(2_451_545.0);
+    let phi_step = 0.5 * (1.0 + 5.0_f64.sqrt());
+    let seed_rad = ((orbit_phase_seed_idx as f64) * phi_step).fract() * std::f64::consts::TAU;
+    let mean_anom = (((jd_tdb - epoch_ref) / period_days) * std::f64::consts::TAU + seed_rad)
+        .rem_euclid(std::f64::consts::TAU);
+
+    // Solve Kepler's equation `M = E - e sin E` to `< 1e-12` via Newton-Raphson
+    let mut ea = mean_anom + e * mean_anom.sin();
+    for _ in 0..8 {
+        let f = ea - e * ea.sin() - mean_anom;
+        let fp = 1.0 - e * ea.cos();
+        let delta = f / fp.max(1e-9);
+        ea -= delta;
+        if delta.abs() < 1e-12 {
+            break;
+        }
+    }
+    let (se, ce) = ea.sin_cos();
+    let sqrt_1me2 = (1.0 - e * e).max(1e-8).sqrt();
+    let x_orb = a_au * (ce - e);
+    let y_orb = a_au * sqrt_1me2 * se;
+    let r_au = (x_orb * x_orb + y_orb * y_orb).sqrt().max(1e-6);
+
+    // Tangential orbital velocity in perifocal frame (exact analytical derivative of Kepler ellipse)
+    let mu = SOLAR_GM_M3_S2 * m_star;
+    let a_m = a_au * AU_M;
+    let r_m = r_au * AU_M;
+    let n_factor = (mu * a_m).sqrt() / r_m;
+    let vx_orb = -n_factor * se;
+    let vy_orb = n_factor * sqrt_1me2 * ce;
+
+    // Tilt by physical inclination relative to the system's reference plane (`90°` = edge-on transit -> small 3D scatter)
+    let inc_rad = p
+        .pl_orbincl
+        .filter(|i| i.is_finite())
+        .map(|i| (90.0 - i).clamp(-45.0, 45.0).to_radians())
+        .unwrap_or(0.0);
+    let (si, ci) = inc_rad.sin_cos();
+    // Rotate periastron slightly per planet index for non-overlapping eccentric aesthetics when ω is unmeasured
+    let omega = ((orbit_phase_seed_idx as f64) * std::f64::consts::FRAC_PI_4) % std::f64::consts::TAU;
+    let (so, co) = omega.sin_cos();
+
+    let px = x_orb * co - y_orb * so;
+    let py = (x_orb * so + y_orb * co) * ci;
+    let pz = (x_orb * so + y_orb * co) * si;
+
+    let vx = vx_orb * co - vy_orb * so;
+    let vy = (vx_orb * so + vy_orb * co) * ci;
+    let vz = (vx_orb * so + vy_orb * co) * si;
+
+    ([px, py, pz], [vx, vy, vz], r_au)
+}
+
+/// Physical Planckian blackbody sRGB color for a host star effective temperature `T_eff` (`2,200..30,000 K`).
+pub fn blackbody_rgb_from_teff(teff_k: f64) -> [f32; 3] {
+    let t = (teff_k.clamp(1_800.0, 30_000.0) / 100.0) as f32;
+    let r = if t <= 66.0 {
+        1.0
+    } else {
+        (1.292_936_2 * (t - 60.0).powf(-0.133_204_76)).clamp(0.0, 1.0)
+    };
+    let g = if t <= 66.0 {
+        (0.390_081_58 * t.ln() - 0.631_841_4).clamp(0.0, 1.0)
+    } else {
+        (1.129_890_9 * (t - 60.0).powf(-0.075_514_85)).clamp(0.0, 1.0)
+    };
+    let b = if t >= 66.0 {
+        1.0
+    } else if t <= 19.0 {
+        0.0
+    } else {
+        (0.543_206_8 * (t - 10.0).ln() - 1.196_254_1).clamp(0.0, 1.0)
+    };
+    [r, g, b]
+}
+
+impl ExoplanetSystemCatalog {
+    /// Group all confirmed exoplanets into unique host solar systems with exact astrophysics.
+    pub fn from_planets(planets: Vec<ConfirmedExoplanet>) -> Self {
+        let mut grouped: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (idx, p) in planets.iter().enumerate() {
+            grouped.entry(p.hostname.clone()).or_default().push(idx);
+        }
+
+        let mut systems = Vec::with_capacity(grouped.len());
+        for (hostname, mut indices) in grouped {
+            indices.sort_by(|&a, &b| {
+                let aa = exoplanet_semi_major_axis_au(&planets[a]).unwrap_or(9999.0);
+                let ab = exoplanet_semi_major_axis_au(&planets[b]).unwrap_or(9999.0);
+                aa.total_cmp(&ab)
+            });
+            let first = &planets[indices[0]];
+            let ra_deg = indices
+                .iter()
+                .find_map(|&i| planets[i].ra.filter(|v| v.is_finite()))
+                .unwrap_or(0.0);
+            let dec_deg = indices
+                .iter()
+                .find_map(|&i| planets[i].dec.filter(|v| v.is_finite()))
+                .unwrap_or(0.0);
+            let distance_pc = indices
+                .iter()
+                .find_map(|&i| planets[i].sy_dist.filter(|v| v.is_finite() && *v > 0.1))
+                .unwrap_or(100.0);
+            let st_teff_k = indices
+                .iter()
+                .find_map(|&i| planets[i].st_teff.filter(|v| v.is_finite() && *v > 500.0))
+                .unwrap_or(5_778.0);
+            let st_rad_solar = indices
+                .iter()
+                .find_map(|&i| planets[i].st_rad.filter(|v| v.is_finite() && *v > 0.02))
+                .unwrap_or(1.0);
+            let st_mass_solar = indices
+                .iter()
+                .find_map(|&i| planets[i].st_mass.filter(|v| v.is_finite() && *v > 0.04))
+                .unwrap_or(1.0);
+            let st_lum_log10_solar = indices
+                .iter()
+                .find_map(|&i| planets[i].st_lum.filter(|v| v.is_finite()))
+                .unwrap_or_else(|| {
+                    // Stefan-Boltzmann law: L/L_sun = (R/R_sun)^2 * (T/5778)^4
+                    let l = st_rad_solar * st_rad_solar * (st_teff_k / 5_778.0).powi(4);
+                    l.max(1e-6).log10()
+                });
+            let spectral_type = indices
+                .iter()
+                .find_map(|&i| {
+                    planets[i]
+                        .st_spectype
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_else(|| infer_spectral_class(st_teff_k).to_string());
+            let st_age_gyr = indices
+                .iter()
+                .find_map(|&i| planets[i].st_age.filter(|v| v.is_finite() && *v > 0.0));
+            let st_met_dex = indices
+                .iter()
+                .find_map(|&i| planets[i].st_met.filter(|v| v.is_finite()));
+            let star_count = first.sy_snum.unwrap_or(1).max(1);
+
+            let mut sys = ExoplanetHostSystem {
+                hostname,
+                ra_deg,
+                dec_deg,
+                distance_pc,
+                distance_ly: distance_pc * LY_PER_PARSEC,
+                star_count,
+                spectral_type,
+                st_teff_k,
+                st_rad_solar,
+                st_mass_solar,
+                st_lum_log10_solar,
+                st_age_gyr,
+                st_met_dex,
+                planet_indices: indices,
+                has_habitable_zone_planet: false,
+                has_earth_sized_planet: false,
+            };
+            let (hz_in, hz_out) = sys.habitable_zone_au();
+            for &pi in &sys.planet_indices {
+                let p = &planets[pi];
+                if let Some(a) = exoplanet_semi_major_axis_au(p)
+                    && a >= hz_in * 0.85
+                    && a <= hz_out * 1.15
+                {
+                    sys.has_habitable_zone_planet = true;
+                }
+                if let Some(re) = p.pl_rade
+                    && (0.5..=1.8).contains(&re)
+                {
+                    sys.has_earth_sized_planet = true;
+                }
+            }
+            systems.push(sys);
+        }
+
+        systems.sort_by(|a, b| a.distance_pc.total_cmp(&b.distance_pc));
+        let mut by_hostname = BTreeMap::new();
+        for (idx, sys) in systems.iter().enumerate() {
+            by_hostname.insert(sys.hostname.clone(), idx);
+        }
+
+        Self {
+            planets,
+            systems,
+            by_hostname,
+        }
+    }
+
+    pub fn system_by_name(&self, hostname: &str) -> Option<&ExoplanetHostSystem> {
+        self.by_hostname.get(hostname).map(|&i| &self.systems[i])
+    }
+
+    /// Filter host systems by search query & preset, returning indices into `self.systems`.
+    pub fn filter_systems(&self, query: &str, preset: ExoplanetFilterPreset) -> Vec<usize> {
+        let q = query.trim().to_ascii_lowercase();
+        let mut out: Vec<usize> = self
+            .systems
+            .iter()
+            .enumerate()
+            .filter(|(_, sys)| {
+                let preset_ok = match preset {
+                    ExoplanetFilterPreset::All => true,
+                    ExoplanetFilterPreset::HabitableZone => sys.has_habitable_zone_planet,
+                    ExoplanetFilterPreset::EarthSized => sys.has_earth_sized_planet,
+                    ExoplanetFilterPreset::Nearest => sys.distance_ly <= 50.0,
+                    ExoplanetFilterPreset::MultiPlanet => sys.planet_indices.len() >= 2,
+                };
+                if !preset_ok {
+                    return false;
+                }
+                if q.is_empty() {
+                    return true;
+                }
+                if sys.hostname.to_ascii_lowercase().contains(&q)
+                    || sys.spectral_type.to_ascii_lowercase().contains(&q)
+                {
+                    return true;
+                }
+                sys.planet_indices.iter().any(|&pi| {
+                    self.planets[pi].pl_name.to_ascii_lowercase().contains(&q)
+                })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if preset == ExoplanetFilterPreset::MultiPlanet {
+            out.sort_by(|&a, &b| {
+                self.systems[b]
+                    .planet_indices
+                    .len()
+                    .cmp(&self.systems[a].planet_indices.len())
+                    .then_with(|| self.systems[a].distance_pc.total_cmp(&self.systems[b].distance_pc))
+            });
+        }
+        out
+    }
+}
+
+fn infer_spectral_class(teff_k: f64) -> &'static str {
+    if teff_k >= 30_000.0 {
+        "O"
+    } else if teff_k >= 10_000.0 {
+        "B"
+    } else if teff_k >= 7_500.0 {
+        "A"
+    } else if teff_k >= 6_000.0 {
+        "F"
+    } else if teff_k >= 5_200.0 {
+        "G"
+    } else if teff_k >= 3_700.0 {
+        "K"
+    } else {
+        "M"
+    }
 }
 
 /// Load all confirmed exoplanets from `nasa-exoplanets-full.json`.

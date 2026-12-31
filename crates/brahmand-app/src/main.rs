@@ -10,6 +10,7 @@
 mod hud;
 mod labs_hud;
 mod onboarding_hud;
+mod overnight_verify;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,30 +27,35 @@ use winit::window::{Window, WindowId};
 use brahmand_kernel::{
     AU_METERS, AberrationMode, BRAHMAND_APP_VERSION, BackupDestinationKind, BlsConfig,
     CURATED_WORLD_OBSERVER_PRESETS, CantileverFemConfig, DeepSkyKind, Duration, Epoch,
-    ExoplanetRecord, ExtragalacticObject, FirstRunStep, ForceConfig, GaiaStarRecord,
-    GroundedOmniverseBrief, J2000_JD, JULIAN_YEAR_DAYS, LanguageTrack, LiveObserverLocation,
-    LiveSkySnapshot, LocationProvider, LocationSource, MAJOR_SOLAR_SYSTEM_BODIES, NAIF_EARTH,
+    ExoplanetFilterPreset, ExoplanetRecord, ExoplanetSystemCatalog, ExtragalacticObject,
+    FirstRunStep, ForceConfig, FrameTimeGovernor, GaiaStarRecord, GroundedOmniverseBrief,
+    J2000_JD, JULIAN_YEAR_DAYS, LanguageTrack, LiveObserverLocation, LiveSkySnapshot,
+    LocationProvider, LocationSource, MAJOR_SOLAR_SYSTEM_BODIES, NAIF_EARTH,
     NAIF_JUPITER_BARYCENTER, NAIF_MARS_BARYCENTER, NAIF_MERCURY_BARYCENTER, NAIF_MOON,
     NAIF_NEPTUNE_BARYCENTER, NAIF_PLUTO_BARYCENTER, NAIF_SATURN_BARYCENTER, NAIF_SSB, NAIF_SUN,
     NAIF_URANUS_BARYCENTER, NAIF_VENUS_BARYCENTER, NIST_MATERIALS, NeoCloseApproachRecord,
     ObserverLocation, OfficialDatasetManifest, OmniverseKernel, OmniverseTelemetryContext,
-    OpenNgcObject, PolicyImpactScenario, RenderFrameSnapshot, SUN_GALACTIC_Z0_KPC,
-    SUN_GALACTOCENTRIC_R0_KPC, SatelliteOmmRecord, SbdbAsteroidRecord, StartupGateState,
-    SystemLocationProvider, TwilightPhase, clear_manual_override, compute_habitable_zone_au,
-    compute_live_sky, compute_precession_nutation, dandi_route_geodesic_km,
-    default_m1_dataset_manifest, galactic_vec_to_icrs, load_cosmicflows_csv, load_gaia_dr3_csv,
-    load_jpl_sbdb_json, load_nasa_exoplanets_full, load_natural_earth_coastlines,
-    load_natural_earth_places, load_openngc_csv, load_real_transit_lightcurve_csv,
-    load_tess_toi_catalog, load_user_preferences, local_sidereal_time_hours,
-    milky_way_circular_velocity_km_s, parse_celestrak_omm_json, parse_exoplanet_tap_json,
-    parse_jpl_cad_json, parse_platform_location_json, planck2018_distances,
+    OpenNgcObject, PerformanceTier, PolicyImpactScenario, RenderFrameSnapshot,
+    SUN_GALACTIC_Z0_KPC, SUN_GALACTOCENTRIC_R0_KPC, SatelliteOmmRecord, SbdbAsteroidRecord,
+    StartupGateState, StrictAllowlistCurlTransport, SystemLocationProvider, TileCacheManager,
+    TwilightPhase, brahmand_config_dir, clear_manual_override, compute_body_motion_telemetry,
+    compute_habitable_zone_au, compute_live_sky, compute_precession_nutation,
+    cosmic_motion_telemetry, dandi_route_geodesic_km, default_m1_dataset_manifest,
+    exoplanet_kepler_state_at_jd, exoplanet_semi_major_axis_au, galactic_vec_to_icrs,
+    latest_solar_disk_regions, load_cosmicflows_csv, load_gaia_dr3_csv, load_jpl_sbdb_json,
+    load_nasa_exoplanets_full, load_natural_earth_coastlines, load_natural_earth_places,
+    load_openngc_csv, load_real_transit_lightcurve_csv, load_tess_toi_catalog,
+    load_user_preferences, local_sidereal_time_hours, milky_way_circular_velocity_km_s,
+    parse_celestrak_omm_json, parse_exoplanet_tap_json, parse_jpl_cad_json,
+    parse_noaa_solar_regions_json, parse_platform_location_json, planck2018_distances,
     planck2018_universe_age_gyr, read_cached_feed_file, run_bls_periodogram,
     rv_minimum_mass_earth, s2_cell_id_from_lat_lon, save_manual_override, save_user_preferences,
     simulate_policy_impact, solve_cantilever_beam_fem, sub_solar_point_deg,
     write_encrypted_backup_to_destination,
 };
 use brahmand_render::{
-    BrahmandRenderer, CameraMode, CosmicSceneMode, OrbitPolyline, RenderSceneInput, UniverseCamera,
+    BrahmandRenderer, CameraMode, CosmicSceneMode, ExoplanetPlanetRenderItem,
+    ExoplanetSystemRenderView, OrbitPolyline, RenderSceneInput, ScreenProjection, UniverseCamera,
 };
 
 use crate::hud::{
@@ -59,7 +65,7 @@ use crate::hud::{
 use crate::labs_hud::{CosmicScaleTab, OmniverseLabsData, UniverseOverlay};
 use crate::onboarding_hud::OnboardingUiState;
 
-fn resolve_data_root() -> PathBuf {
+pub(crate) fn resolve_data_root() -> PathBuf {
     if let Ok(p) = std::env::var("BRAHMAND_DATA_ROOT") {
         return PathBuf::from(p);
     }
@@ -74,13 +80,13 @@ fn resolve_data_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
 }
 
-struct LoadedFeeds {
-    neos: Vec<NeoCloseApproachRecord>,
-    satellites: Vec<SatelliteOmmRecord>,
-    exoplanets: Vec<ExoplanetRecord>,
+pub(crate) struct LoadedFeeds {
+    pub(crate) neos: Vec<NeoCloseApproachRecord>,
+    pub(crate) satellites: Vec<SatelliteOmmRecord>,
+    pub(crate) exoplanets: Vec<ExoplanetRecord>,
 }
 
-fn load_cached_feeds(data_root: &Path) -> LoadedFeeds {
+pub(crate) fn load_cached_feeds(data_root: &Path) -> LoadedFeeds {
     let feed_dir = data_root.join("feeds");
     let neos = read_cached_feed_file(&feed_dir.join("jpl-cneos-cad.json"))
         .ok()
@@ -101,7 +107,7 @@ fn load_cached_feeds(data_root: &Path) -> LoadedFeeds {
     }
 }
 
-fn load_deep_catalogs(data_root: &Path) -> (Vec<GaiaStarRecord>, Vec<SbdbAsteroidRecord>) {
+pub(crate) fn load_deep_catalogs(data_root: &Path) -> (Vec<GaiaStarRecord>, Vec<SbdbAsteroidRecord>) {
     let cat_dir = data_root.join("catalogs");
     let mut stars = load_gaia_dr3_csv(&cat_dir.join("gaia-dr3-bright.csv")).unwrap_or_default();
     if let Ok(near) = load_gaia_dr3_csv(&cat_dir.join("gaia-dr3-nearby-100pc.csv")) {
@@ -112,13 +118,13 @@ fn load_deep_catalogs(data_root: &Path) -> (Vec<GaiaStarRecord>, Vec<SbdbAsteroi
     (stars, asteroids)
 }
 
-struct LoadedUniverseAssets {
-    openngc: Vec<OpenNgcObject>,
-    cosmicflows: Vec<ExtragalacticObject>,
-    labs: OmniverseLabsData,
+pub(crate) struct LoadedUniverseAssets {
+    pub(crate) openngc: Vec<OpenNgcObject>,
+    pub(crate) cosmicflows: Vec<ExtragalacticObject>,
+    pub(crate) labs: OmniverseLabsData,
 }
 
-fn load_omniverse_labs(data_root: &Path, kernel: &OmniverseKernel) -> LoadedUniverseAssets {
+pub(crate) fn load_omniverse_labs(data_root: &Path, kernel: &OmniverseKernel) -> LoadedUniverseAssets {
     let cat_dir = data_root.join("catalogs");
     let openngc = load_openngc_csv(&cat_dir.join("openngc.csv")).unwrap_or_default();
     let nebula_count = openngc
@@ -178,20 +184,16 @@ fn load_omniverse_labs(data_root: &Path, kernel: &OmniverseKernel) -> LoadedUniv
         },
     );
 
-    let mut featured_exoplanets: Vec<(String, String, f64, f64, f64)> = exos
-        .iter()
-        .filter_map(|p| {
-            let d_pc = p.sy_dist?;
-            let per = p.pl_orbper?;
-            let rad = p.pl_rade?;
-            if d_pc > 0.1 && per > 0.1 && rad > 0.2 {
-                Some((p.pl_name.clone(), p.hostname.clone(), d_pc * 3.26156, per, rad))
-            } else {
-                None
-            }
-        })
-        .collect();
-    featured_exoplanets.sort_by(|a, b| a.2.total_cmp(&b.2));
+    let (noaa_observed_date, noaa_active_regions) =
+        read_cached_feed_file(&data_root.join("feeds/noaa-swpc-solar-regions.json"))
+            .ok()
+            .and_then(|raw| parse_noaa_solar_regions_json(&raw).ok())
+            .map(|rows| latest_solar_disk_regions(&rows))
+            .unwrap_or_else(|| ("offline".into(), Vec::new()));
+
+    let exo_catalog = ExoplanetSystemCatalog::from_planets(exos);
+    let confirmed_exoplanets_count = exo_catalog.planets.len();
+    let host_systems_count = exo_catalog.systems.len();
 
     let cosmicflows = load_cosmicflows_csv(&cat_dir.join("extragalactic-cosmicflows.csv")).unwrap_or_default();
     let max_distance_mpc = cosmicflows.iter().map(|g| g.distance_mpc).fold(0.0_f64, f64::max);
@@ -243,19 +245,25 @@ fn load_omniverse_labs(data_root: &Path, kernel: &OmniverseKernel) -> LoadedUniv
     });
 
     let labs = OmniverseLabsData {
+        noaa_observed_date,
+        noaa_active_regions,
         openngc_count: openngc.len(),
         nebula_count,
         cluster_count,
         gaia_nearby_count,
         mw_vc_sun_km_s: milky_way_circular_velocity_km_s(SUN_GALACTOCENTRIC_R0_KPC),
-        confirmed_exoplanets_count: exos.len(),
+        confirmed_exoplanets_count,
+        host_systems_count,
+        exo_catalog,
+        exo_search_query: String::new(),
+        exo_filter_preset: ExoplanetFilterPreset::All,
+        active_exo_hostname: "TRAPPIST-1".into(),
         tess_toi_count,
         real_lc_points,
         real_lc_depth_ppm,
         bls_result,
         rv_51peg_m_earth: rv_minimum_mass_earth(55.9, 4.2308, 0.013, 1.11),
         solar_hz: compute_habitable_zone_au(1.0, 5778.0),
-        featured_exoplanets,
         cosmicflows_count: cosmicflows.len(),
         max_distance_mpc,
         universe_age_gyr: planck2018_universe_age_gyr(),
@@ -279,12 +287,84 @@ fn load_omniverse_labs(data_root: &Path, kernel: &OmniverseKernel) -> LoadedUniv
     }
 }
 
-fn cosmic_camera_for_scale(scale: CosmicScaleTab, yaw_rad: f64, pitch_rad: f64) -> (CosmicSceneMode, UniverseCamera) {
+/// Build the live 3D Keplerian system render snapshot for any of the `4,877` NASA host systems!
+pub(crate) fn build_exoplanet_system_render_view(
+    catalog: &ExoplanetSystemCatalog,
+    hostname: &str,
+    jd_tdb: f64,
+    cam_distance_au: f64,
+    cam_yaw_rad: f64,
+    cam_pitch_rad: f64,
+    focused_planet_idx: Option<usize>,
+) -> Option<ExoplanetSystemRenderView> {
+    let sys = catalog.system_by_name(hostname)?;
+    let (hz_in, hz_out) = sys.habitable_zone_au();
+    let mut planets = Vec::with_capacity(sys.planet_indices.len());
+    for (idx, &pi) in sys.planet_indices.iter().enumerate() {
+        let p = &catalog.planets[pi];
+        let a_au = exoplanet_semi_major_axis_au(p).unwrap_or(0.5);
+        let (pos_au, vel_m_s, _r_au) = exoplanet_kepler_state_at_jd(p, jd_tdb, idx);
+        let period_days = p
+            .pl_orbper
+            .filter(|v| v.is_finite() && *v > 0.01)
+            .unwrap_or_else(|| (a_au.powi(3) / sys.st_mass_solar.max(0.05)).sqrt() * 365.256_363);
+        let mut orbit_points_au = Vec::with_capacity(97);
+        for s in 0..=96 {
+            let t = jd_tdb + (s as f64 / 96.0) * period_days;
+            let (op, _, _) = exoplanet_kepler_state_at_jd(p, t, idx);
+            orbit_points_au.push(op);
+        }
+        let eq_temp_k = p.pl_eqt.filter(|v| v.is_finite() && *v > 20.0).unwrap_or_else(|| {
+            // Physical radiative equilibrium temperature `T_eq = T_* * sqrt(R_* / (2a))`
+            let r_star_au = (sys.st_rad_solar * 695_700_000.0) / AU_METERS;
+            (sys.st_teff_k * (r_star_au / (2.0 * a_au.max(1e-4))).sqrt()).clamp(30.0, 3_500.0)
+        });
+        let radius_earth = p.pl_rade.filter(|v| v.is_finite() && *v > 0.1).unwrap_or(1.5);
+        let in_hz = a_au >= hz_in * 0.85 && a_au <= hz_out * 1.15;
+        planets.push(ExoplanetPlanetRenderItem {
+            name: p.pl_name.clone(),
+            pos_au,
+            vel_m_s,
+            semi_major_axis_au: a_au,
+            eccentricity: p.pl_orbeccen.unwrap_or(0.0),
+            inclination_deg: p.pl_orbincl.unwrap_or(90.0),
+            radius_earth,
+            mass_earth: p.pl_bmasse,
+            eq_temp_k,
+            period_days,
+            in_habitable_zone: in_hz,
+            orbit_points_au,
+        });
+    }
+    Some(ExoplanetSystemRenderView {
+        hostname: sys.hostname.clone(),
+        spectral_type: sys.spectral_type.clone(),
+        distance_ly: sys.distance_ly,
+        st_teff_k: sys.st_teff_k,
+        st_rad_solar: sys.st_rad_solar,
+        st_mass_solar: sys.st_mass_solar,
+        hz_inner_au: hz_in,
+        hz_outer_au: hz_out,
+        planets,
+        cam_distance_au,
+        cam_yaw_rad,
+        cam_pitch_rad,
+        focused_planet_idx,
+    })
+}
+
+pub(crate) fn cosmic_camera_for_scale(
+    scale: CosmicScaleTab,
+    yaw_rad: f64,
+    pitch_rad: f64,
+    cosmic_dist: f64,
+) -> (CosmicSceneMode, UniverseCamera) {
     match scale {
         CosmicScaleTab::SolarSystem => (CosmicSceneMode::SolarSystem, UniverseCamera::default()),
+        CosmicScaleTab::ExoplanetSystem => (CosmicSceneMode::ExoplanetSystem, UniverseCamera::default()),
         CosmicScaleTab::MilkyWayGalaxy => {
             let sgr_a = galactic_vec_to_icrs([SUN_GALACTOCENTRIC_R0_KPC, 0.0, -SUN_GALACTIC_Z0_KPC]);
-            let dist_kpc = 26.0_f64;
+            let dist_kpc = cosmic_dist.clamp(0.4, 65.0);
             let (sp, cp) = pitch_rad.sin_cos();
             let (sy, cy) = yaw_rad.sin_cos();
             let cam_gal = [dist_kpc * cp * cy, dist_kpc * cp * sy, dist_kpc * sp];
@@ -314,7 +394,7 @@ fn cosmic_camera_for_scale(scale: CosmicScaleTab, yaw_rad: f64, pitch_rad: f64) 
             )
         }
         CosmicScaleTab::ExtragalacticCosmos => {
-            let dist_mpc = 165.0_f64;
+            let dist_mpc = cosmic_dist.clamp(2.0, 480.0);
             let (sp, cp) = pitch_rad.sin_cos();
             let (sy, cy) = yaw_rad.sin_cos();
             let cam_mpc = DVec3::new(dist_mpc * cp * cy, dist_mpc * cp * sy, dist_mpc * sp);
@@ -339,7 +419,7 @@ fn cosmic_camera_for_scale(scale: CosmicScaleTab, yaw_rad: f64, pitch_rad: f64) 
 
 /// Seed authentic `[U]`, `[T]`, `[A]` entries into Ava's in-process `MemKernel` and verify the
 /// hardware fail-closed `[A] -> [T]` overwrite guard!
-fn seed_ava_memkernel(
+pub(crate) fn seed_ava_memkernel(
     kernel: &mut OmniverseKernel,
     snap: &RenderFrameSnapshot,
     star_count: usize,
@@ -409,7 +489,7 @@ fn run_memkernel_guard_check(kernel: &mut OmniverseKernel) -> String {
 }
 
 /// Sample authentic 3D DE440 orbital polylines across each planet's real sidereal orbital period.
-fn build_real_de440_orbits(kernel: &OmniverseKernel, epoch: Epoch) -> Vec<OrbitPolyline> {
+pub(crate) fn build_real_de440_orbits(kernel: &OmniverseKernel, epoch: Epoch) -> Vec<OrbitPolyline> {
     let specs: &[(i32, f64, [f32; 4])] = &[
         (NAIF_MERCURY_BARYCENTER, 87.969, [0.65, 0.70, 0.76, 0.34]),
         (NAIF_VENUS_BARYCENTER, 224.701, [0.88, 0.76, 0.56, 0.34]),
@@ -447,7 +527,7 @@ fn build_real_de440_orbits(kernel: &OmniverseKernel, epoch: Epoch) -> Vec<OrbitP
     out
 }
 
-fn open_verified_kernel(data_root: &Path, initial_epoch: Epoch) -> OmniverseKernel {
+pub(crate) fn open_verified_kernel(data_root: &Path, initial_epoch: Epoch) -> OmniverseKernel {
     let manifest_path = data_root.join("brahmand-data-manifest.json");
     let manifest = if manifest_path.exists() {
         OfficialDatasetManifest::load_from_file(&manifest_path)
@@ -475,6 +555,14 @@ fn main() {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("artifacts/real-time-earth-ephemeris-fix"));
         pollster::block_on(run_realtime_earth_ephemeris_captures(&out_dir));
+        return;
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--verify-overnight") {
+        let out_dir = args
+            .get(pos + 1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("artifacts/visual-verify-overnight-20270101"));
+        pollster::block_on(overnight_verify::run_overnight_visual_verify_captures(&out_dir));
         return;
     }
 
@@ -519,7 +607,7 @@ fn spawn_platform_location_probe(
 }
 
 /// Evaluate exact local Sun altitude & physical twilight phase at `observer` and `epoch`.
-fn evaluate_observer_sun_state(
+pub(crate) fn evaluate_observer_sun_state(
     kernel: &OmniverseKernel,
     observer: &ObserverLocation,
     epoch: Epoch,
@@ -608,7 +696,8 @@ async fn run_realtime_earth_ephemeris_captures(out_dir: &Path) {
 
     let base_kernel = open_verified_kernel(&data_root, live_now);
     let orbits = build_real_de440_orbits(&base_kernel, live_now);
-    let univ_assets = load_omniverse_labs(&data_root, &base_kernel);
+    let mut univ_assets = load_omniverse_labs(&data_root, &base_kernel);
+    renderer.upload_noaa_solar_regions(&device, &univ_assets.labs.noaa_active_regions);
     drop(base_kernel);
 
     enum RtCam {
@@ -722,16 +811,22 @@ async fn run_realtime_earth_ephemeris_captures(out_dir: &Path) {
             &queue,
             &mut encoder,
             &target_view,
-            &RenderSceneInput {
+            RenderSceneInput {
                 bodies: &snap.bodies,
                 orbits: &orbits,
                 camera: &cam,
                 sun_apparent_alt_rad: -1.0,
                 elapsed_time_s: 0.0,
+                solar_time_days: 0.0,
                 show_orbits: shot.show_orbits,
                 show_gaia_stars: true,
                 show_asteroids: shot.show_asteroids,
+                show_velocity_vectors: false,
+                selected_body: shot.sel_id,
+                performance_tier: PerformanceTier::Tier3Cinema,
                 cosmic_mode: CosmicSceneMode::SolarSystem,
+                exoplanet_system: None,
+                tile_cache: None,
             },
         );
         queue.submit(Some(encoder.finish()));
@@ -799,6 +894,18 @@ async fn run_realtime_earth_ephemeris_captures(out_dir: &Path) {
                     time_rate_s_per_s: 1.0,
                     show_orbits: shot.show_orbits,
                     show_asteroids: shot.show_asteroids,
+                    show_velocity_vectors: false,
+                    body_motion: None,
+                    cosmic_motion: cosmic_motion_telemetry(),
+                    performance_tier: PerformanceTier::Tier3Cinema,
+                    auto_governor: true,
+                    cpu_prep_ms: 0.4,
+                    draw_calls_total: stats.draw_calls_total,
+                    active_quadtree_patches: stats.active_quadtree_patches,
+                    deepest_quadtree_zoom: stats.deepest_quadtree_zoom,
+                    tile_cache_used_mb: 0.0,
+                    tile_cache_budget_mb: 512.0,
+                    active_exo_view: None,
                     loaded_gaia_stars: renderer.loaded_star_count(),
                     loaded_sbdb_asteroids: renderer.loaded_asteroid_count(),
                     fps: 120.0,
@@ -809,7 +916,7 @@ async fn run_realtime_earth_ephemeris_captures(out_dir: &Path) {
                     show_memkernel_inspector: false,
                     active_scale: CosmicScaleTab::SolarSystem,
                     active_overlay: UniverseOverlay::None,
-                    labs: &univ_assets.labs,
+                    labs: &mut univ_assets.labs,
                     memkernel_brief: Some(&brief),
                     memkernel_guard_status: &guard_status,
                     onboarding: &mut headless_onboarding,
@@ -990,9 +1097,14 @@ async fn run_visual_verify_metal_captures(out_dir: &Path) {
 
     let mut kernel = open_verified_kernel(&data_root, now_epoch);
     let orbits = build_real_de440_orbits(&kernel, now_epoch);
-    let univ_assets = load_omniverse_labs(&data_root, &kernel);
-    renderer.upload_milky_way_galaxy(&device, &univ_assets.openngc);
-    renderer.upload_extragalactic_cosmos(&device, &univ_assets.cosmicflows);
+    let mut univ_assets = load_omniverse_labs(&data_root, &kernel);
+    renderer.upload_noaa_solar_regions(&device, &univ_assets.labs.noaa_active_regions);
+    renderer.upload_milky_way_galaxy(
+        &device,
+        &univ_assets.openngc,
+        &univ_assets.labs.exo_catalog.systems,
+    );
+    renderer.upload_extragalactic_cosmos(&device, &univ_assets.cosmicflows, &univ_assets.openngc);
     let dandi_1930_epoch = Epoch::from_gregorian_utc(1930, 4, 6, 1, 0, 0, 0);
 
     let shots = vec![
@@ -1322,7 +1434,12 @@ async fn run_visual_verify_metal_captures(out_dir: &Path) {
                 CameraMode::TargetOrbit { yaw_rad, pitch_rad, .. } => (*yaw_rad, *pitch_rad),
                 CameraMode::LiveEarthSky { .. } => (0.6, 0.7),
             };
-            cosmic_camera_for_scale(shot.scale_tab, yaw, pitch)
+            let dist = if shot.scale_tab == CosmicScaleTab::MilkyWayGalaxy {
+                26.0
+            } else {
+                155.0
+            };
+            cosmic_camera_for_scale(shot.scale_tab, yaw, pitch, dist)
         };
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1333,16 +1450,22 @@ async fn run_visual_verify_metal_captures(out_dir: &Path) {
             &queue,
             &mut encoder,
             &target_view,
-            &RenderSceneInput {
+            RenderSceneInput {
                 bodies: &snap.bodies,
                 orbits: &orbits,
                 camera: &shot_cam,
                 sun_apparent_alt_rad: sun_alt_rad,
                 elapsed_time_s: 0.0,
+                solar_time_days: 0.0,
                 show_orbits: shot.show_orbits,
                 show_gaia_stars: true,
                 show_asteroids: shot.show_asteroids,
+                show_velocity_vectors: false,
+                selected_body: shot.sel_id,
+                performance_tier: PerformanceTier::Tier3Cinema,
                 cosmic_mode,
+                exoplanet_system: None,
+                tile_cache: None,
             },
         );
         if shot.save_clean {
@@ -1414,6 +1537,18 @@ async fn run_visual_verify_metal_captures(out_dir: &Path) {
                     time_rate_s_per_s: 1.0,
                     show_orbits: shot.show_orbits,
                     show_asteroids: shot.show_asteroids,
+                    show_velocity_vectors: false,
+                    body_motion: None,
+                    cosmic_motion: cosmic_motion_telemetry(),
+                    performance_tier: PerformanceTier::Tier3Cinema,
+                    auto_governor: true,
+                    cpu_prep_ms: 0.4,
+                    draw_calls_total: stats.draw_calls_total,
+                    active_quadtree_patches: stats.active_quadtree_patches,
+                    deepest_quadtree_zoom: stats.deepest_quadtree_zoom,
+                    tile_cache_used_mb: 0.0,
+                    tile_cache_budget_mb: 512.0,
+                    active_exo_view: None,
                     loaded_gaia_stars: renderer.loaded_star_count(),
                     loaded_sbdb_asteroids: renderer.loaded_asteroid_count(),
                     fps: 120.0,
@@ -1424,7 +1559,7 @@ async fn run_visual_verify_metal_captures(out_dir: &Path) {
                     show_memkernel_inspector: shot.show_memkernel,
                     active_scale: shot.scale_tab,
                     active_overlay: shot.overlay,
-                    labs: &univ_assets.labs,
+                    labs: &mut univ_assets.labs,
                     memkernel_brief: Some(&brief),
                     memkernel_guard_status: &guard_status,
                     onboarding: &mut headless_onboarding,
@@ -1553,16 +1688,22 @@ async fn run_visual_verify_metal_captures(out_dir: &Path) {
             &queue,
             &mut enc,
             &target_view,
-            &RenderSceneInput {
+            RenderSceneInput {
                 bodies: &snap.bodies,
                 orbits: &orbits,
                 camera: &bench_cam,
                 sun_apparent_alt_rad: -1.0,
                 elapsed_time_s: (i as f32) / 60.0,
+                solar_time_days: 0.0,
                 show_orbits: true,
                 show_gaia_stars: true,
                 show_asteroids: true,
+                show_velocity_vectors: true,
+                selected_body: NAIF_SUN,
+                performance_tier: PerformanceTier::Tier3Cinema,
                 cosmic_mode: CosmicSceneMode::SolarSystem,
+                exoplanet_system: None,
+                tile_cache: None,
             },
         );
         let raw_in = egui::RawInput {
@@ -1602,6 +1743,18 @@ async fn run_visual_verify_metal_captures(out_dir: &Path) {
                 time_rate_s_per_s: 1.0,
                 show_orbits: true,
                 show_asteroids: true,
+                show_velocity_vectors: true,
+                body_motion: None,
+                cosmic_motion: cosmic_motion_telemetry(),
+                performance_tier: PerformanceTier::Tier3Cinema,
+                auto_governor: true,
+                cpu_prep_ms: 0.4,
+                draw_calls_total: st.draw_calls_total,
+                active_quadtree_patches: st.active_quadtree_patches,
+                deepest_quadtree_zoom: st.deepest_quadtree_zoom,
+                tile_cache_used_mb: 0.0,
+                tile_cache_budget_mb: 512.0,
+                active_exo_view: None,
                 loaded_gaia_stars: renderer.loaded_star_count(),
                 loaded_sbdb_asteroids: renderer.loaded_asteroid_count(),
                 fps: 120.0,
@@ -1612,7 +1765,7 @@ async fn run_visual_verify_metal_captures(out_dir: &Path) {
                 show_memkernel_inspector: false,
                 active_scale: CosmicScaleTab::SolarSystem,
                 active_overlay: UniverseOverlay::None,
-                labs: &univ_assets.labs,
+                labs: &mut univ_assets.labs,
                 memkernel_brief: Some(&brief),
                 memkernel_guard_status: &guard_status,
                 onboarding: &mut bench_onboarding,
@@ -1672,7 +1825,7 @@ async fn run_visual_verify_metal_captures(out_dir: &Path) {
     eprintln!("BRAHMAND_METAL_VISUAL_VERIFY_PASS");
 }
 
-fn readback_texture_to_png(
+pub(crate) fn readback_texture_to_png(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     mut encoder: wgpu::CommandEncoder,
@@ -1761,6 +1914,9 @@ struct GpuAppState {
     active_overlay: UniverseOverlay,
     cosmic_yaw: f64,
     cosmic_pitch: f64,
+    cosmic_dist: f64,
+    exo_cam_dist_au: f64,
+    exo_focused_planet: Option<usize>,
     last_asteroid_epoch_jd: f64,
     camera: UniverseCamera,
     selected_body: i32,
@@ -1778,15 +1934,21 @@ struct GpuAppState {
     show_orbits: bool,
     show_gaia_stars: bool,
     show_asteroids: bool,
+    show_velocity_vectors: bool,
     show_hud_panels: bool,
     show_memkernel_inspector: bool,
     memkernel_brief: Option<GroundedOmniverseBrief>,
     memkernel_guard_status: String,
+    tile_cache: TileCacheManager,
+    governor: FrameTimeGovernor,
+    last_projections: Vec<ScreenProjection>,
     dragging: bool,
+    drag_distance_px: f64,
     last_cursor: Option<(f64, f64)>,
     last_frame: Instant,
     start_time: Instant,
     fps_smooth: f32,
+    cpu_prep_ms_smooth: f32,
     ava_prompt_buf: String,
     ava_last_reply: String,
     onboarding: OnboardingUiState,
@@ -1873,8 +2035,22 @@ impl ApplicationHandler for BrahmandDesktopApp {
         univ_assets.labs.precession = compute_precession_nutation(init_year);
         renderer.upload_gaia_stars_at_year(&device, &gaia_stars, init_year);
         renderer.upload_sbdb_asteroids(&device, &sbdb_asteroids, init_jd);
-        renderer.upload_milky_way_galaxy(&device, &univ_assets.openngc);
-        renderer.upload_extragalactic_cosmos(&device, &univ_assets.cosmicflows);
+        renderer.upload_noaa_solar_regions(&device, &univ_assets.labs.noaa_active_regions);
+        renderer.upload_milky_way_galaxy(
+            &device,
+            &univ_assets.openngc,
+            &univ_assets.labs.exo_catalog.systems,
+        );
+        renderer.upload_extragalactic_cosmos(&device, &univ_assets.cosmicflows, &univ_assets.openngc);
+
+        let initial_tier = PerformanceTier::Tier3Cinema;
+        let tile_cache = TileCacheManager::new(
+            Arc::new(StrictAllowlistCurlTransport::new(8)),
+            initial_tier,
+            brahmand_config_dir().map(|d| d.join("tile_cache")),
+            2,
+        );
+        let governor = FrameTimeGovernor::new(initial_tier, true);
 
         let persisted_prefs = load_user_preferences();
         let initial_theme = if persisted_prefs.prefer_dark_theme {
@@ -1963,6 +2139,9 @@ impl ApplicationHandler for BrahmandDesktopApp {
             active_overlay: UniverseOverlay::None,
             cosmic_yaw: 0.65,
             cosmic_pitch: 0.72,
+            cosmic_dist: 26.0,
+            exo_cam_dist_au: 0.14,
+            exo_focused_planet: None,
             last_asteroid_epoch_jd: init_jd,
             camera,
             selected_body: NAIF_EARTH,
@@ -1980,15 +2159,21 @@ impl ApplicationHandler for BrahmandDesktopApp {
             show_orbits: true,
             show_gaia_stars: true,
             show_asteroids: true,
+            show_velocity_vectors: true,
             show_hud_panels: true,
             show_memkernel_inspector: false,
             memkernel_brief,
             memkernel_guard_status: guard_status,
+            tile_cache,
+            governor,
+            last_projections: Vec::new(),
             dragging: false,
+            drag_distance_px: 0.0,
             last_cursor: None,
             last_frame: now,
             start_time: now,
             fps_smooth: 60.0,
+            cpu_prep_ms_smooth: 0.5,
             ava_prompt_buf: String::new(),
             ava_last_reply: init_reply,
             onboarding,
@@ -2017,19 +2202,66 @@ impl ApplicationHandler for BrahmandDesktopApp {
                 button: MouseButton::Left,
                 ..
             } if !egui_resp.consumed => {
-                s.dragging = state == ElementState::Pressed;
-                if !s.dragging {
-                    s.last_cursor = None;
+                if state == ElementState::Pressed {
+                    s.dragging = true;
+                    s.drag_distance_px = 0.0;
+                } else {
+                    if s.dragging
+                        && s.drag_distance_px < 6.0
+                        && let Some((cx, cy)) = s.last_cursor
+                    {
+                        let scale_f = s.window.scale_factor().max(1.0);
+                        let px = cx as f32;
+                        let py = cy as f32;
+                        let hit_r = (32.0 * scale_f) as f32;
+                        let mut best: Option<(i32, f32)> = None;
+                        for p in &s.last_projections {
+                            let d = (p.screen_x - px).hypot(p.screen_y - py);
+                            if d <= hit_r && best.is_none_or(|(_, bd)| d < bd) {
+                                best = Some((p.naif_id, d));
+                            }
+                        }
+                        if let Some((hit_id, _)) = best {
+                            if s.active_scale == CosmicScaleTab::SolarSystem && hit_id > 0 {
+                                focus_naif(s, hit_id);
+                            } else if s.active_scale == CosmicScaleTab::ExoplanetSystem {
+                                if hit_id == -300 {
+                                    s.exo_focused_planet = None;
+                                } else if hit_id <= -301 {
+                                    s.exo_focused_planet = Some((-301 - hit_id) as usize);
+                                }
+                            }
+                        }
+                    }
+                    s.dragging = false;
                 }
             }
-            WindowEvent::CursorMoved { position, .. } if s.dragging && !egui_resp.consumed => {
-                if let Some((lx, ly)) = s.last_cursor {
+            WindowEvent::CursorMoved { position, .. } => {
+                if s.dragging
+                    && !egui_resp.consumed
+                    && let Some((lx, ly)) = s.last_cursor
+                {
+                    let dx = position.x - lx;
+                    let dy = position.y - ly;
+                    s.drag_distance_px += dx.hypot(dy);
                     s.user_moved_camera = true;
                     if s.active_scale == CosmicScaleTab::SolarSystem {
-                        s.camera.apply_drag(position.x - lx, position.y - ly);
+                        let phys_id = if s.selected_body < 10 {
+                            s.selected_body * 100 + 99
+                        } else {
+                            s.selected_body
+                        };
+                        let rad = s
+                            .kernel
+                            .almanac()
+                            .pck()
+                            .body(phys_id)
+                            .map(|b| b.equatorial_radius_m())
+                            .unwrap_or(6_378_137.0);
+                        s.camera.apply_drag_with_body_radius(dx, dy, rad);
                     } else {
-                        s.cosmic_yaw += (position.x - lx) * 0.005;
-                        s.cosmic_pitch = (s.cosmic_pitch + (position.y - ly) * 0.005).clamp(-1.45, 1.45);
+                        s.cosmic_yaw += dx * 0.005;
+                        s.cosmic_pitch = (s.cosmic_pitch + dy * 0.005).clamp(-1.45, 1.45);
                     }
                 }
                 s.last_cursor = Some((position.x, position.y));
@@ -2039,19 +2271,51 @@ impl ApplicationHandler for BrahmandDesktopApp {
                     MouseScrollDelta::LineDelta(_, y) => y as f64,
                     MouseScrollDelta::PixelDelta(p) => p.y * 0.02,
                 };
-                let phys_id = if s.selected_body < 10 {
-                    s.selected_body * 100 + 99
-                } else {
-                    s.selected_body
-                };
-                let min_r = s
-                    .kernel
-                    .almanac()
-                    .pck()
-                    .body(phys_id)
-                    .map(|b| b.equatorial_radius_m())
-                    .unwrap_or(6_378_137.0);
-                s.camera.apply_zoom(scroll, min_r);
+                match s.active_scale {
+                    CosmicScaleTab::SolarSystem => {
+                        let phys_id = if s.selected_body < 10 {
+                            s.selected_body * 100 + 99
+                        } else {
+                            s.selected_body
+                        };
+                        let min_r = s
+                            .kernel
+                            .almanac()
+                            .pck()
+                            .body(phys_id)
+                            .map(|b| b.equatorial_radius_m())
+                            .unwrap_or(6_378_137.0);
+                        s.camera.apply_zoom(scroll, min_r);
+                        if scroll < 0.0 && s.camera.desired_distance_m >= 95.0 * AU_METERS {
+                            s.active_scale = CosmicScaleTab::MilkyWayGalaxy;
+                            s.cosmic_dist = 0.75;
+                            s.ava_last_reply = "[T] Seamless zoom crossed 95 AU -> 3D Milky Way Galaxy (4,877 exoplanet host systems + OpenNGC).".into();
+                        }
+                    }
+                    CosmicScaleTab::ExoplanetSystem => {
+                        s.exo_cam_dist_au = (s.exo_cam_dist_au * (-scroll * 0.14).exp()).clamp(0.015, 35.0);
+                    }
+                    CosmicScaleTab::MilkyWayGalaxy => {
+                        s.cosmic_dist = (s.cosmic_dist * (-scroll * 0.14).exp()).clamp(0.35, 70.0);
+                        if scroll > 0.0 && s.cosmic_dist <= 0.42 {
+                            s.active_scale = CosmicScaleTab::SolarSystem;
+                            s.camera.focus_solar_system_true_scale();
+                            s.ava_last_reply = "[T] Seamless zoom returned to 1:1 Solar System.".into();
+                        } else if scroll < 0.0 && s.cosmic_dist >= 64.0 {
+                            s.active_scale = CosmicScaleTab::ExtragalacticCosmos;
+                            s.cosmic_dist = 2.6;
+                            s.ava_last_reply = "[T] Seamless zoom crossed 64 kpc -> Extragalactic Cosmic Web (25,000 Cosmicflows-4 + 13,970 OpenNGC).".into();
+                        }
+                    }
+                    CosmicScaleTab::ExtragalacticCosmos => {
+                        s.cosmic_dist = (s.cosmic_dist * (-scroll * 0.14).exp()).clamp(1.8, 480.0);
+                        if scroll > 0.0 && s.cosmic_dist <= 2.1 {
+                            s.active_scale = CosmicScaleTab::MilkyWayGalaxy;
+                            s.cosmic_dist = 55.0;
+                            s.ava_last_reply = "[T] Seamless zoom returned to 3D Milky Way Galaxy.".into();
+                        }
+                    }
+                }
             }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
@@ -2078,7 +2342,42 @@ impl ApplicationHandler for BrahmandDesktopApp {
                         KeyCode::KeyM => toggle_memkernel(s),
                         KeyCode::KeyG => s.show_gaia_stars = !s.show_gaia_stars,
                         KeyCode::KeyA => s.show_asteroids = !s.show_asteroids,
-                        KeyCode::KeyO => s.camera.focus_solar_system_true_scale(),
+                        KeyCode::KeyV => s.show_velocity_vectors = !s.show_velocity_vectors,
+                        KeyCode::KeyX => {
+                            s.active_overlay = if s.active_overlay == UniverseOverlay::ExoplanetLabM2 {
+                                UniverseOverlay::None
+                            } else {
+                                UniverseOverlay::ExoplanetLabM2
+                            };
+                        }
+                        KeyCode::KeyW | KeyCode::ArrowUp => {
+                            let r = selected_body_radius_m(s);
+                            s.camera.apply_free_flight(1.0, 0.0, 0.0, r);
+                        }
+                        KeyCode::ArrowDown => {
+                            let r = selected_body_radius_m(s);
+                            s.camera.apply_free_flight(-1.0, 0.0, 0.0, r);
+                        }
+                        KeyCode::ArrowLeft => {
+                            let r = selected_body_radius_m(s);
+                            s.camera.apply_free_flight(0.0, -1.0, 0.0, r);
+                        }
+                        KeyCode::KeyD | KeyCode::ArrowRight => {
+                            let r = selected_body_radius_m(s);
+                            s.camera.apply_free_flight(0.0, 1.0, 0.0, r);
+                        }
+                        KeyCode::KeyQ => {
+                            let r = selected_body_radius_m(s);
+                            s.camera.apply_free_flight(0.0, 0.0, -1.0, r);
+                        }
+                        KeyCode::KeyE => {
+                            let r = selected_body_radius_m(s);
+                            s.camera.apply_free_flight(0.0, 0.0, 1.0, r);
+                        }
+                        KeyCode::KeyO => {
+                            s.active_scale = CosmicScaleTab::SolarSystem;
+                            s.camera.focus_solar_system_true_scale();
+                        }
                         KeyCode::KeyL => focus_my_location(s),
                         KeyCode::KeyN => snap_to_live_now(s),
                         KeyCode::KeyS => {
@@ -2214,9 +2513,14 @@ fn render_interactive_frame(s: &mut GpuAppState) {
     }
 
     let now = Instant::now();
+    let cpu_prep_start = Instant::now();
     let dt = (now - s.last_frame).as_secs_f64().clamp(0.0001, 0.1);
     s.last_frame = now;
     s.fps_smooth = s.fps_smooth * 0.92 + (1.0 / dt as f32) * 0.08;
+    if let Some(new_tier) = s.governor.record_frame_ms(dt * 1_000.0) {
+        s.tile_cache
+            .set_budget_bytes(new_tier.budget().tile_cache_budget_bytes);
+    }
 
     if !s.paused {
         if s.live_wall_clock && (s.time_rate_s_per_s - 1.0).abs() < 1e-6 {
@@ -2288,28 +2592,71 @@ fn render_interactive_frame(s: &mut GpuAppState) {
             label: Some("interactive_frame"),
         });
 
+    let active_exo_view = if s.active_scale == CosmicScaleTab::ExoplanetSystem {
+        build_exoplanet_system_render_view(
+            &s.labs.exo_catalog,
+            &s.labs.active_exo_hostname,
+            cur_jd,
+            s.exo_cam_dist_au,
+            s.cosmic_yaw,
+            s.cosmic_pitch,
+            s.exo_focused_planet,
+        )
+    } else {
+        None
+    };
+
     let (cosmic_mode, active_cam) = if s.active_scale == CosmicScaleTab::SolarSystem {
         (CosmicSceneMode::SolarSystem, s.camera.clone())
     } else {
-        cosmic_camera_for_scale(s.active_scale, s.cosmic_yaw, s.cosmic_pitch)
+        cosmic_camera_for_scale(s.active_scale, s.cosmic_yaw, s.cosmic_pitch, s.cosmic_dist)
     };
+    let solar_days = ((cur_jd - J2000_JD) % 365.25) as f32;
     let stats = s.renderer.encode_universe_pass(
         &s.device,
         &s.queue,
         &mut encoder,
         &view,
-        &RenderSceneInput {
+        RenderSceneInput {
             bodies: &snap.bodies,
             orbits: &s.orbits,
             camera: &active_cam,
             sun_apparent_alt_rad: sun_alt_rad,
             elapsed_time_s: (now - s.start_time).as_secs_f32(),
+            solar_time_days: solar_days,
             show_orbits: s.show_orbits,
             show_gaia_stars: s.show_gaia_stars,
             show_asteroids: s.show_asteroids,
+            show_velocity_vectors: s.show_velocity_vectors,
+            selected_body: s.selected_body,
+            performance_tier: s.governor.active_tier,
             cosmic_mode,
+            exoplanet_system: active_exo_view.as_ref(),
+            tile_cache: Some(&mut s.tile_cache),
         },
     );
+    let cpu_prep_ms = cpu_prep_start.elapsed().as_secs_f32() * 1_000.0;
+    s.cpu_prep_ms_smooth = s.cpu_prep_ms_smooth * 0.88 + cpu_prep_ms * 0.12;
+    s.last_projections = stats.projections.clone();
+
+    let body_motion = snap.bodies.iter().find(|b| b.naif_id == s.selected_body).map(|b| {
+        let parent_v = snap
+            .bodies
+            .iter()
+            .find(|p| p.naif_id == if b.naif_id == NAIF_MOON { NAIF_EARTH } else { NAIF_SUN })
+            .map(|p| p.velocity_m_s)
+            .unwrap_or([0.0; 3]);
+        compute_body_motion_telemetry(
+            s.kernel.almanac().pck(),
+            b.naif_id,
+            &b.name,
+            b.velocity_m_s,
+            parent_v,
+            s.live_observer.observer.lat_deg,
+        )
+    });
+    let cosmic_motion = cosmic_motion_telemetry();
+    let tc_stats = s.tile_cache.stats();
 
     let phys_id = if s.selected_body < 10 {
         s.selected_body * 100 + 99
@@ -2366,6 +2713,18 @@ fn render_interactive_frame(s: &mut GpuAppState) {
             time_rate_s_per_s: s.time_rate_s_per_s,
             show_orbits: s.show_orbits,
             show_asteroids: s.show_asteroids,
+            show_velocity_vectors: s.show_velocity_vectors,
+            body_motion: body_motion.clone(),
+            cosmic_motion,
+            performance_tier: s.governor.active_tier,
+            auto_governor: s.governor.auto_enabled,
+            cpu_prep_ms: s.cpu_prep_ms_smooth,
+            draw_calls_total: stats.draw_calls_total,
+            active_quadtree_patches: stats.active_quadtree_patches,
+            deepest_quadtree_zoom: stats.deepest_quadtree_zoom,
+            tile_cache_used_mb: (tc_stats.used_bytes as f32) / (1024.0 * 1024.0),
+            tile_cache_budget_mb: (tc_stats.budget_bytes as f32) / (1024.0 * 1024.0),
+            active_exo_view: active_exo_view.as_ref(),
             loaded_gaia_stars: s.renderer.loaded_star_count(),
             loaded_sbdb_asteroids: s.renderer.loaded_asteroid_count(),
             fps: s.fps_smooth,
@@ -2376,7 +2735,7 @@ fn render_interactive_frame(s: &mut GpuAppState) {
             show_memkernel_inspector: s.show_memkernel_inspector,
             active_scale: s.active_scale,
             active_overlay: s.active_overlay,
-            labs: &s.labs,
+            labs: &mut s.labs,
             memkernel_brief: s.memkernel_brief.as_ref(),
             memkernel_guard_status: &s.memkernel_guard_status,
             onboarding: &mut s.onboarding,
@@ -2543,6 +2902,87 @@ fn render_interactive_frame(s: &mut GpuAppState) {
             }
             HudCommand::ToggleOrbits => s.show_orbits = !s.show_orbits,
             HudCommand::ToggleAsteroids => s.show_asteroids = !s.show_asteroids,
+            HudCommand::ToggleVelocityVectors => {
+                s.show_velocity_vectors = !s.show_velocity_vectors;
+            }
+            HudCommand::SetPerformanceTier(tier) => {
+                s.governor.set_manual_tier(tier);
+                s.tile_cache
+                    .set_budget_bytes(tier.budget().tile_cache_budget_bytes);
+                s.ava_last_reply = format!(
+                    "[T] Adaptive Performance Engine set to {} (tile budget <= {} MiB).",
+                    tier.budget().full_label,
+                    tier.budget().tile_cache_budget_bytes / (1024 * 1024)
+                );
+            }
+            HudCommand::ToggleAutoGovernor => {
+                s.governor.auto_enabled = !s.governor.auto_enabled;
+            }
+            HudCommand::FocusSolarActiveRegion {
+                region,
+                lat_deg,
+                lon_deg,
+            } => {
+                s.active_scale = CosmicScaleTab::SolarSystem;
+                s.selected_body = NAIF_SUN;
+                s.user_moved_camera = true;
+                let sun_rot = s
+                    .kernel
+                    .almanac()
+                    .icrf_to_body_fixed_matrix(NAIF_SUN, epoch)
+                    .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+                let sun_p = find_ssb(&snap.bodies, NAIF_SUN).unwrap_or(DVec3::ZERO);
+                let to_e = earth_pos - sun_p;
+                let to_e_bf = DVec3::new(
+                    sun_rot[0][0] * to_e.x + sun_rot[0][1] * to_e.y + sun_rot[0][2] * to_e.z,
+                    sun_rot[1][0] * to_e.x + sun_rot[1][1] * to_e.y + sun_rot[1][2] * to_e.z,
+                    sun_rot[2][0] * to_e.x + sun_rot[2][1] * to_e.y + sun_rot[2][2] * to_e.z,
+                );
+                let cm_lon_deg = to_e_bf.y.atan2(to_e_bf.x).to_degrees();
+                s.camera.focus_solar_active_region(
+                    lat_deg,
+                    cm_lon_deg - lon_deg,
+                    sun_rot,
+                    695_700_000.0,
+                    2.65,
+                );
+                s.ava_last_reply = format!(
+                    "[T] Centered Sun on live NOAA SWPC AR {region} ({lat_deg:+.0}°, {lon_deg:+.0}°).",
+                );
+            }
+            HudCommand::FlyToExoplanetSystem(host) => {
+                s.labs.active_exo_hostname = host.clone();
+                s.active_scale = CosmicScaleTab::ExoplanetSystem;
+                s.active_overlay = UniverseOverlay::None;
+                s.exo_focused_planet = None;
+                let max_a = s
+                    .labs
+                    .exo_catalog
+                    .systems
+                    .iter()
+                    .find(|sys| sys.hostname.eq_ignore_ascii_case(&host))
+                    .and_then(|sys| {
+                        sys.planet_indices
+                            .iter()
+                            .filter_map(|&idx| {
+                                exoplanet_semi_major_axis_au(&s.labs.exo_catalog.planets[idx])
+                            })
+                            .fold(None, |acc: Option<f64>, v| Some(acc.map_or(v, |a| a.max(v))))
+                    })
+                    .unwrap_or(0.06);
+                s.exo_cam_dist_au = (max_a * 2.25).clamp(0.04, 18.0);
+                s.cosmic_yaw = 0.72;
+                s.cosmic_pitch = 0.52;
+                s.ava_last_reply = format!(
+                    "[T] Live 3D flight to exoplanet system {host} (Keplerian orbits + Kopparapu Habitable Zone + km/h & mph speeds).",
+                );
+            }
+            HudCommand::FocusExoplanetInSystem(opt_idx) => {
+                s.exo_focused_planet = opt_idx;
+            }
+            HudCommand::SetExoFilterPreset(preset) => {
+                s.labs.exo_filter_preset = preset;
+            }
             HudCommand::ToggleTheme => toggle_theme(s),
             HudCommand::ToggleMemKernelInspector => {
                 toggle_memkernel(s);
@@ -2554,15 +2994,26 @@ fn render_interactive_frame(s: &mut GpuAppState) {
             }
             HudCommand::SetCosmicScale(tab) => {
                 s.active_scale = tab;
+                match tab {
+                    CosmicScaleTab::MilkyWayGalaxy => s.cosmic_dist = 26.0,
+                    CosmicScaleTab::ExtragalacticCosmos => s.cosmic_dist = 155.0,
+                    CosmicScaleTab::SolarSystem | CosmicScaleTab::ExoplanetSystem => {}
+                }
                 s.ava_last_reply = match tab {
                     CosmicScaleTab::SolarSystem => "[T] Scale: 1:1 True-Scale Solar System (DE440 + 60k JPL SBDB Asteroids + Gaia DR3).".into(),
+                    CosmicScaleTab::ExoplanetSystem => format!(
+                        "[T] Scale: Live 3D Exoplanet System ({}) from {} planets / {} host systems.",
+                        s.labs.active_exo_hostname,
+                        s.labs.exo_catalog.planets.len(),
+                        s.labs.exo_catalog.systems.len()
+                    ),
                     CosmicScaleTab::MilkyWayGalaxy => format!(
-                        "[T] Scale: 10^21 m 3D Milky Way Galaxy — Reid 2019 4-Arm Spiral + {} OpenNGC ({} nebulae, {} clusters, v_c={:.1} km/s).",
-                        s.labs.openngc_count, s.labs.nebula_count, s.labs.cluster_count, s.labs.mw_vc_sun_km_s
+                        "[T] Scale: 10^21 m 3D Milky Way Galaxy — Reid 2019 4-Arm Spiral + {} Exoplanet Hosts + {} OpenNGC (v_c={:.1} km/s · 828,000 km/h).",
+                        s.labs.exo_catalog.systems.len(), s.labs.openngc_count, s.labs.mw_vc_sun_km_s
                     ),
                     CosmicScaleTab::ExtragalacticCosmos => format!(
-                        "[T] Scale: 10^26 m 3D Extragalactic Cosmic Web — {} Cosmicflows galaxies (max {:.0} Mpc, Planck t0={:.2} Gyr, D_C(z=1)={:.0} Mpc).",
-                        s.labs.cosmicflows_count, s.labs.max_distance_mpc, s.labs.universe_age_gyr, s.labs.z1_comoving_mpc
+                        "[T] Scale: 10^26 m 3D Extragalactic Cosmic Web — {} Cosmicflows-4 + {} OpenNGC galaxies (CMB Dipole 2,160,000 km/h · 1,342,162 mph).",
+                        s.labs.cosmicflows_count, s.labs.openngc_count
                     ),
                 };
             }
@@ -2766,6 +3217,20 @@ fn render_interactive_frame(s: &mut GpuAppState) {
     }
 }
 
+fn selected_body_radius_m(s: &GpuAppState) -> f64 {
+    let phys_id = if s.selected_body < 10 {
+        s.selected_body * 100 + 99
+    } else {
+        s.selected_body
+    };
+    s.kernel
+        .almanac()
+        .pck()
+        .body(phys_id)
+        .map(|b| b.equatorial_radius_m())
+        .unwrap_or(6_378_137.0)
+}
+
 fn grid_to_dvec3(g: &brahmand_kernel::GridPosition) -> DVec3 {
     DVec3::new(
         (g.cell[0] as f64) * g.cell_size_m + g.offset_m[0],
@@ -2774,7 +3239,7 @@ fn grid_to_dvec3(g: &brahmand_kernel::GridPosition) -> DVec3 {
     )
 }
 
-fn find_ssb(bodies: &[brahmand_kernel::BodyRenderSnapshot], id: i32) -> Option<DVec3> {
+pub(crate) fn find_ssb(bodies: &[brahmand_kernel::BodyRenderSnapshot], id: i32) -> Option<DVec3> {
     bodies
         .iter()
         .find(|b| b.naif_id == id)

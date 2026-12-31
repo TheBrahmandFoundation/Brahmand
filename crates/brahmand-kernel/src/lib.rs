@@ -7,8 +7,12 @@
 //! deterministic scientific CI suites from one unified real-physics source of truth.
 
 pub mod coords;
+pub mod efficiency;
 pub mod location;
 pub mod onboarding;
+pub mod quadtree;
+pub mod telemetry;
+pub mod tiles;
 pub mod xr_platform;
 
 pub use brahmand_ai::{
@@ -22,23 +26,27 @@ pub use brahmand_data::{
     AsteroidOrbitRecord, BRAHMAND_BACKUP_ENVELOPE_AAD, BRAHMAND_CATALOG_SIG_CONTEXT,
     BodyPhysicalConstants, CassiniRingSample, CompositeEd25519MlDsa87KeyPair, ConfirmedExoplanet,
     DataError, DeepCatalogManifest, DeepCatalogVerification, DeepSkyKind, EarthPlace,
-    ExoplanetRecord, ExtragalacticObject, GaiaStarRecord, M2M5CatalogManifest,
+    ExoplanetFilterPreset, ExoplanetHostSystem, ExoplanetRecord, ExoplanetSystemCatalog,
+    ExtragalacticObject, GaiaStarRecord, LY_PER_PARSEC, M2M5CatalogManifest,
     M2M5VerificationReport, MEGAPARSEC_METERS, MlDsa87KeyPair, MlKem1024KeyPair,
-    NeoCloseApproachRecord, OfficialDatasetManifest, OpenNgcObject, PARSEC_METERS, PckDatabase,
-    PqcError, SatelliteOmmRecord, SbdbAsteroidRecord, SurfaceGravityProfile, TessToiCandidate,
-    TransitLightcurvePoint, VerificationReport, blackbody_rgb_from_bp_rp,
-    default_m1_dataset_manifest, gaia_star_icrs_position_m, generate_composite_keypair,
+    NeoCloseApproachRecord, NoaaSolarRegionRecord, OfficialDatasetManifest, OpenNgcObject,
+    PARSEC_METERS, PckDatabase, PqcError, SatelliteOmmRecord, SbdbAsteroidRecord,
+    SolarActiveRegionSnapshot, SurfaceGravityProfile, TessToiCandidate, TransitLightcurvePoint,
+    VerificationReport, blackbody_rgb_from_bp_rp, blackbody_rgb_from_teff,
+    default_m1_dataset_manifest, exoplanet_kepler_state_at_jd, exoplanet_semi_major_axis_au,
+    exoplanet_vis_viva_speed_m_s, gaia_star_icrs_position_m, generate_composite_keypair,
     generate_ml_dsa_87_keypair, generate_ml_kem_1024_keypair, keygen_composite_from_seed64,
-    keygen_ml_dsa_87_from_seed, keygen_ml_kem_1024_from_seed, load_cosmicflows_csv,
-    load_gaia_dr3_csv, load_jpl_sbdb_json, load_nasa_exoplanets_full,
+    keygen_ml_dsa_87_from_seed, keygen_ml_kem_1024_from_seed, latest_solar_disk_regions,
+    load_cosmicflows_csv, load_gaia_dr3_csv, load_jpl_sbdb_json, load_nasa_exoplanets_full,
     load_natural_earth_coastlines, load_natural_earth_places, load_openngc_csv,
     load_real_transit_lightcurve_csv, load_tess_toi_catalog, open_brahmand_backup_envelope,
-    open_hybrid_envelope, parse_celestrak_omm_json, parse_exoplanet_tap_json,
-    parse_jpl_cad_json, parse_jpl_sbdb_json, read_cached_feed_file,
+    open_hybrid_envelope, parse_celestrak_omm_json, parse_exoplanet_tap_json, parse_jpl_cad_json,
+    parse_jpl_sbdb_json, parse_noaa_solar_regions_json, read_cached_feed_file,
     sbdb_asteroid_heliocentric_icrs_au, seal_brahmand_backup_envelope, seal_hybrid_envelope,
     sha512_bytes, sign_catalog_manifest_composite, sign_composite, sign_ml_dsa_87,
-    verify_catalog_manifest_composite, verify_composite, verify_deep_catalogs_manifest,
-    verify_ed25519_strict, verify_m2_m5_catalogs_manifest, verify_ml_dsa_87,
+    snodgrass_ulrich_omega_deg_per_day, verify_catalog_manifest_composite, verify_composite,
+    verify_deep_catalogs_manifest, verify_ed25519_strict, verify_m2_m5_catalogs_manifest,
+    verify_ml_dsa_87, verify_textures_and_feeds_manifest,
 };
 pub use brahmand_ephemeris::{
     AberrationMode, BodyStateMeters, Duration, EARTH_SIDEREAL_OMEGA_RAD_S, EphemerisAlmanac,
@@ -77,6 +85,10 @@ pub use coords::{
     COSMIC_CELL_M, CameraRelativeSubmission, CoordinateLevel, DepthFrustumPass, GridPosition,
     LocalEnuAnchor, SSB_CELL_M,
 };
+pub use efficiency::{
+    CelestialCatalogKind, FrameTimeGovernor, FrustumPlanes, OctreeItem, PerformanceTier,
+    SpatialOctree, TierBudget,
+};
 pub use location::{
     CURATED_WORLD_OBSERVER_PRESETS, LiveObserverLocation, LocationProvider, LocationSource,
     SystemLocationProvider, WorldObserverPreset, clear_manual_override, detect_os_iana_timezone,
@@ -92,6 +104,21 @@ pub use onboarding::{
     brahmand_preferences_path, create_pqc_encrypted_backup, load_or_create_local_backup_identity,
     load_user_preferences, load_user_preferences_from, save_user_preferences,
     save_user_preferences_to, verify_and_restore_pqc_backup, write_encrypted_backup_to_destination,
+};
+pub use quadtree::{
+    PatchSubmission, SphericalQuadtreeSelector, TileKey, TileLayerKind,
+    decode_terrarium_elevation_m, encode_terrarium_rgb, lat_lon_to_unit_bf,
+    tile_geographic_bounds_deg, tile_url_for_key,
+};
+pub use telemetry::{
+    BodyMotionTelemetry, CosmicMotionTelemetry, KM_S_TO_KM_H, KM_S_TO_MPH, M_S_TO_KM_H,
+    M_S_TO_MPH, SpeedTelemetry, SpinSense, compute_body_motion_telemetry, cosmic_motion_telemetry,
+    format_commas_f64_1, format_commas_i64,
+};
+pub use tiles::{
+    ALLOWED_TILE_URL_PREFIXES, CallbackTileTransport, OfflineFixtureTransport, ResolvedTile,
+    StrictAllowlistCurlTransport, TileCacheManager, TileCacheStats, TileError, TileTransport,
+    is_allowed_tile_url,
 };
 pub use xr_platform::{
     PlatformCapabilityProfile, PlatformTarget, StereoEyeRig, XrEyeFov, build_default_stereo_rig,

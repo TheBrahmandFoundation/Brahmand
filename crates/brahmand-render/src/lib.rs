@@ -12,15 +12,17 @@
 //! - True 1:1 Live Earth Sky azimuth/altitude dome from any observer lat/lon/elevation.
 //! - Dual interactive (`wgpu::Surface`) and deterministic offscreen Metal PNG capture (`--visual-verify`).
 
+pub mod atlas;
 pub mod camera;
 pub mod mesh;
 pub mod renderer;
 pub mod textures;
 
+pub use atlas::{TILE_ATLAS_CAPACITY, TILE_ATLAS_DIM, TileAtlasGpu};
 pub use camera::{CameraMode, UniverseCamera};
 pub use renderer::{
-    BrahmandRenderer, CosmicSceneMode, OrbitPolyline, RenderSceneInput, RenderStats,
-    ScreenProjection,
+    BrahmandRenderer, CosmicSceneMode, ExoplanetPlanetRenderItem, ExoplanetSystemRenderView,
+    OrbitPolyline, RenderSceneInput, RenderStats, ScreenProjection,
 };
 pub use textures::TextureBank;
 

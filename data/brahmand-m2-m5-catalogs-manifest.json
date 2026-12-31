@@ -13,10 +13,10 @@
       "provenance": "ESA Gaia DR3 / ARI Heidelberg GAVO Official TAP (<100 pc all-sky 3D)"
     },
     "nasa-exoplanets-full.json": {
-      "sha256": "374130e07d0d29e158d6285b7e7cc6be025310ae6a1a9bfe3f05a72681e57ec4",
-      "bytes": 2617932,
-      "record_count": 6130,
-      "provenance": "NASA Exoplanet Archive Official TAP (pscomppars)"
+      "sha256": "c20ab31b4048f794eb571db572d6306ef3fb3ad316d8babbbff5863bf2994735",
+      "bytes": 4440511,
+      "record_count": 6488,
+      "provenance": "NASA Exoplanet Archive Official TAP (pscomppars — 6,488 confirmed planets across 4,877 host solar systems)"
     },
     "tess-toi-catalog.json": {
       "sha256": "a3f018481358bb89ad91dab9401d2dbd217ecd8c3d588cfecf4aaa03b9db2461",

@@ -1,4 +1,17 @@
-//! 1:1 True-Scale Photorealistic Apple Silicon Metal / Vulkan `wgpu` Renderer (`BrahmandRenderer`).
+//! 1:1 True-Scale Hyper-Realistic Apple Silicon Metal / Vulkan `wgpu` Renderer (`BrahmandRenderer`).
+//!
+//! Covers all 6 Overnight Flagship Pillars:
+//! - Pillar A: Hierarchical Spherical Quadtree / CDLOD planetary patches + Terrarium 3D DEM relief
+//!   + altitude-aware planetary micro-relief & zonal gas-giant flow shaders.
+//! - Pillar B: Boiling 3D convective solar photosphere + Snodgrass-Ulrich differential rotation +
+//!   live NOAA SWPC dark sunspots (umbra/penumbra/faculae) + Eddington limb darkening + volumetric
+//!   corona/chromospheric spicules + 3D magnetic prominence arches.
+//! - Pillar C: 3D color-coded velocity direction arrows (Orbital, Galactic 828k km/h, M31 400k km/h,
+//!   CMB Dipole 2.16M km/h).
+//! - Pillar D: Live 3D Multi-Planet Exoplanet Systems (`6,488` planets / `4,877` host systems) +
+//!   all `25,000` Cosmicflows-4 + `13,970` OpenNGC galaxies + `40,001` Gaia DR3 stars.
+//! - Pillar E: Adaptive 4-Tier GPU LOD (`Tier 0 Legacy` .. `Tier 3 Cinema`), strictly bounded `64`-slot
+//!   GPU `Texture2DArray` tile atlas, and `<= 5` batched instanced cosmic draw calls.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat4, Vec3, Vec4};
@@ -7,21 +20,29 @@ use std::path::Path;
 use wgpu::util::DeviceExt;
 
 use brahmand_kernel::{
-    AU_METERS, BodyRenderSnapshot, DeepSkyKind, EXTRAGALACTIC_LANDMARKS, ExtragalacticObject,
-    GaiaStarRecord, NAIF_EARTH, NAIF_JUPITER_BARYCENTER, NAIF_MARS_BARYCENTER,
-    NAIF_MERCURY_BARYCENTER, NAIF_MOON, NAIF_NEPTUNE_BARYCENTER, NAIF_PLUTO_BARYCENTER,
-    NAIF_SATURN_BARYCENTER, NAIF_SUN, NAIF_URANUS_BARYCENTER, NAIF_VENUS_BARYCENTER,
-    OpenNgcObject, SUN_GALACTIC_Z0_KPC, SUN_GALACTOCENTRIC_R0_KPC, SbdbAsteroidRecord,
-    apparent_visual_magnitude, blackbody_rgb_from_bp_rp, galactic_vec_to_icrs,
-    propagate_gaia_star_icrs_at_year, sample_milky_way_structure,
-    sbdb_asteroid_heliocentric_icrs_au,
+    AU_METERS, BodyRenderSnapshot, DeepSkyKind, EXTRAGALACTIC_LANDMARKS, ExoplanetHostSystem,
+    ExtragalacticObject, GaiaStarRecord, NAIF_EARTH, NAIF_JUPITER_BARYCENTER,
+    NAIF_MARS_BARYCENTER, NAIF_MERCURY_BARYCENTER, NAIF_MOON, NAIF_NEPTUNE_BARYCENTER,
+    NAIF_PLUTO_BARYCENTER, NAIF_SATURN_BARYCENTER, NAIF_SUN, NAIF_URANUS_BARYCENTER,
+    NAIF_VENUS_BARYCENTER, OpenNgcObject, PerformanceTier, SUN_GALACTIC_Z0_KPC,
+    SUN_GALACTOCENTRIC_R0_KPC, SbdbAsteroidRecord, SolarActiveRegionSnapshot, SpeedTelemetry,
+    SphericalQuadtreeSelector, TileCacheManager, TileKey, TileLayerKind,
+    apparent_visual_magnitude, blackbody_rgb_from_bp_rp, blackbody_rgb_from_teff,
+    cosmic_motion_telemetry, galactic_vec_to_icrs, propagate_gaia_star_icrs_at_year,
+    sample_milky_way_structure, sbdb_asteroid_heliocentric_icrs_au,
 };
 
+use crate::atlas::TileAtlasGpu;
 use crate::camera::{CameraMode, UniverseCamera};
 use crate::mesh::{
-    LineVertex, PointInstance, SphereVertex, build_saturn_ring_disk, build_unit_sphere,
+    LineVertex, PointInstance, SphereVertex, build_cdlod_patch_grid, build_saturn_ring_disk,
+    build_solar_prominence_arches, build_unit_sphere,
 };
 use crate::textures::TextureBank;
+
+/// Uniform stride for dynamic-offset CDLOD patch buffer (256 B satisfies all Metal/Vulkan/DX12 limits).
+const PATCH_UNIFORM_STRIDE: usize = 256;
+const MAX_GPU_PATCHES: usize = 256;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -39,6 +60,17 @@ struct FrameUniforms {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct SolarUniforms {
+    /// x = active_region_count, y = solar_time_days, z = shader_lod (0..3), w = star_teff_k
+    params: [f32; 4],
+    /// rgb = Planckian star photosphere tint, w = corona_strength
+    star_tint_corona: [f32; 4],
+    /// Up to 16 live NOAA active regions: [lat_rad, lon_bf_rad, ang_radius_rad, magnetic_activity]
+    regions: [[f32; 4]; 16],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct BodyUniforms {
     model: [[f32; 4]; 4],
     rot_icrs: [[f32; 4]; 4],
@@ -46,6 +78,18 @@ struct BodyUniforms {
     atmo_color_strength: [f32; 4],
     eclipse_moon: [f32; 4],
     extra_params: [f32; 4],
+    zoom_params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct PatchUniforms {
+    lat_lon_rad: [f32; 4],
+    imagery_uv: [f32; 4],
+    dem_uv: [f32; 4],
+    atlas_params: [f32; 4],
+    body_center_virt: [f32; 4],
+    patch_flags: [f32; 4],
 }
 
 /// Real DE440-sampled 3D orbital curve for one Solar System planet.
@@ -53,11 +97,45 @@ struct BodyUniforms {
 pub struct OrbitPolyline {
     pub naif_id: i32,
     pub color: [f32; 4],
-    /// Exact ICRS SSB sample points in meters (`f64`).
     pub points_ssb_m: Vec<[f64; 3]>,
 }
 
-/// Projected 2D screen-space metadata emitted per body for crisp scientific HUD reticles & AU pinpoints.
+/// One confirmed planet inside an active 3D Exoplanet System view (`Pillar D`).
+#[derive(Debug, Clone)]
+pub struct ExoplanetPlanetRenderItem {
+    pub name: String,
+    pub pos_au: [f64; 3],
+    pub vel_m_s: [f64; 3],
+    pub semi_major_axis_au: f64,
+    pub eccentricity: f64,
+    pub inclination_deg: f64,
+    pub radius_earth: f64,
+    pub mass_earth: Option<f64>,
+    pub eq_temp_k: f64,
+    pub period_days: f64,
+    pub in_habitable_zone: bool,
+    pub orbit_points_au: Vec<[f64; 3]>,
+}
+
+/// Complete live 3D render description of one of the `4,877` real NASA Exoplanet Host Systems.
+#[derive(Debug, Clone)]
+pub struct ExoplanetSystemRenderView {
+    pub hostname: String,
+    pub spectral_type: String,
+    pub distance_ly: f64,
+    pub st_teff_k: f64,
+    pub st_rad_solar: f64,
+    pub st_mass_solar: f64,
+    pub hz_inner_au: f64,
+    pub hz_outer_au: f64,
+    pub planets: Vec<ExoplanetPlanetRenderItem>,
+    pub cam_distance_au: f64,
+    pub cam_yaw_rad: f64,
+    pub cam_pitch_rad: f64,
+    pub focused_planet_idx: Option<usize>,
+}
+
+/// Projected 2D screen-space metadata emitted per body for crisp scientific HUD reticles & click-to-lock.
 #[derive(Debug, Clone)]
 pub struct ScreenProjection {
     pub naif_id: i32,
@@ -70,21 +148,17 @@ pub struct ScreenProjection {
     pub accent_rgb: [u8; 3],
 }
 
-/// Active cosmic scale rendered by `BrahmandRenderer` across Milestones 1 -> 3 (`1 mm -> 10^26 m`).
+/// Active cosmic scale rendered by `BrahmandRenderer` across `1 m -> 10^26 m`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CosmicSceneMode {
     /// Milestone 1: 1:1 True-Scale Solar System + 60,000 JPL SBDB Asteroids + Live Earth Sky.
     SolarSystem,
-    /// Milestone 2.01: 10^21 m 3D Milky Way Galaxy (Reid 2019 4-Arm Spiral + Bar + OpenNGC Nebulae).
-    MilkyWayGalaxy {
-        /// Camera position in heliocentric ICRS `kpc` orbiting Galactic Center Sgr A*.
-        cam_pos_kpc: [f32; 3],
-    },
-    /// Milestone 3.01: 10^26 m 3D Extragalactic Cosmicflows-4/3 Cosmic Web (Local Group -> Laniakea -> Coma -> Shapley).
-    ExtragalacticCosmos {
-        /// Camera position in ICRS `Mpc` orbiting the Local Group / Virgo Supercluster.
-        cam_pos_mpc: [f32; 3],
-    },
+    /// Milestone 2.01: 10^21 m 3D Milky Way Galaxy (Reid 2019 4-Arm Spiral + OpenNGC + 4,877 Exo Systems).
+    MilkyWayGalaxy { cam_pos_kpc: [f32; 3] },
+    /// Milestone 3.01: 10^26 m 3D Extragalactic Cosmic Web (25,000 Cosmicflows + 13,970 OpenNGC Galaxies).
+    ExtragalacticCosmos { cam_pos_mpc: [f32; 3] },
+    /// Pillar D: Live 3D Multi-Planet Exoplanet System view (any of the 4,877 NASA host systems!).
+    ExoplanetSystem,
 }
 
 /// Per-frame scene inputs passed from `OmniverseKernel` into `BrahmandRenderer`.
@@ -94,13 +168,19 @@ pub struct RenderSceneInput<'a> {
     pub camera: &'a UniverseCamera,
     pub sun_apparent_alt_rad: f32,
     pub elapsed_time_s: f32,
+    pub solar_time_days: f32,
     pub show_orbits: bool,
     pub show_gaia_stars: bool,
     pub show_asteroids: bool,
+    pub show_velocity_vectors: bool,
+    pub selected_body: i32,
+    pub performance_tier: PerformanceTier,
     pub cosmic_mode: CosmicSceneMode,
+    pub exoplanet_system: Option<&'a ExoplanetSystemRenderView>,
+    pub tile_cache: Option<&'a mut TileCacheManager>,
 }
 
-/// Frame statistics reported to HUD and `--visual-verify` harness.
+/// Frame statistics reported to HUD, Efficiency Governor, and `--verify-overnight` harness.
 #[derive(Debug, Clone, Default)]
 pub struct RenderStats {
     pub bodies_drawn: usize,
@@ -109,6 +189,10 @@ pub struct RenderStats {
     pub asteroids_drawn: usize,
     pub cosmic_points_drawn: usize,
     pub real_textures_loaded: usize,
+    pub draw_calls_total: usize,
+    pub active_quadtree_patches: usize,
+    pub deepest_quadtree_zoom: u8,
+    pub tile_atlas_used_slots: usize,
     pub projections: Vec<ScreenProjection>,
 }
 
@@ -117,7 +201,7 @@ struct BodyGpuSlot {
     bind_group: wgpu::BindGroup,
 }
 
-/// Pure-Rust `wgpu 30` 1:1 Photorealistic Universe Renderer (Apple Silicon Metal / Vulkan / DX12).
+/// Pure-Rust `wgpu 30` Hyper-Realistic Universe Renderer (Apple Silicon Metal / Vulkan / DX12).
 pub struct BrahmandRenderer {
     color_format: wgpu::TextureFormat,
     width: u32,
@@ -125,12 +209,16 @@ pub struct BrahmandRenderer {
 
     depth_view: wgpu::TextureView,
     frame_uniform_buf: wgpu::Buffer,
+    solar_uniform_buf: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
     body_bgl: wgpu::BindGroupLayout,
     body_slots: HashMap<i32, BodyGpuSlot>,
 
     sky_pipeline: wgpu::RenderPipeline,
     planet_pipeline: wgpu::RenderPipeline,
+    corona_pipeline: wgpu::RenderPipeline,
+    prominence_pipeline: wgpu::RenderPipeline,
+    patch_pipeline: wgpu::RenderPipeline,
     ring_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     star_pipeline: wgpu::RenderPipeline,
@@ -140,6 +228,19 @@ pub struct BrahmandRenderer {
     sphere_vb: wgpu::Buffer,
     sphere_ib: wgpu::Buffer,
     sphere_index_count: u32,
+
+    patch_vb: wgpu::Buffer,
+    patch_ib: wgpu::Buffer,
+    patch_index_count: u32,
+    patch_uniform_buf: wgpu::Buffer,
+    patch_bind_group: wgpu::BindGroup,
+    tile_atlas: TileAtlasGpu,
+    quadtree: SphericalQuadtreeSelector,
+
+    prominence_vb: Option<wgpu::Buffer>,
+    prominence_ib: Option<wgpu::Buffer>,
+    prominence_index_count: u32,
+    noaa_regions: Vec<SolarActiveRegionSnapshot>,
 
     ring_vb: wgpu::Buffer,
     ring_ib: wgpu::Buffer,
@@ -170,10 +271,21 @@ impl BrahmandRenderer {
         textures_dir: &Path,
     ) -> Self {
         let textures = TextureBank::load(device, queue, textures_dir);
+        let tile_atlas = TileAtlasGpu::new(device, queue);
 
         let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("brahmand_linear_sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let clamp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("brahmand_clamp_tile_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
@@ -216,6 +328,16 @@ impl BrahmandRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -239,9 +361,55 @@ impl BrahmandRenderer {
             ],
         });
 
+        let patch_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("patch_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<PatchUniforms>() as u64,
+                        ),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
         let frame_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame_uniform_buf"),
             size: std::mem::size_of::<FrameUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let solar_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("solar_uniform_buf"),
+            size: std::mem::size_of::<SolarUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let patch_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cdlod_patch_uniform_buf"),
+            size: (MAX_GPU_PATCHES * PATCH_UNIFORM_STRIDE) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -262,6 +430,33 @@ impl BrahmandRenderer {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&linear_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: solar_uniform_buf.as_entire_binding(),
+                },
+            ],
+        });
+
+        let patch_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("patch_bg"),
+            layout: &patch_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &patch_uniform_buf,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(std::mem::size_of::<PatchUniforms>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&tile_atlas.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&clamp_sampler),
+                },
             ],
         });
 
@@ -275,6 +470,20 @@ impl BrahmandRenderer {
             bind_group_layouts: &[Some(&frame_bgl), Some(&body_bgl)],
             immediate_size: 0,
         });
+        let patch_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("patch_layout"),
+            bind_group_layouts: &[Some(&frame_bgl), Some(&body_bgl), Some(&patch_bgl)],
+            immediate_size: 0,
+        });
+
+        let additive_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::SrcAlpha,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::OVER,
+        };
 
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky_pipeline"),
@@ -336,7 +545,116 @@ impl BrahmandRenderer {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual), // Reverse-Z!
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let corona_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("solar_corona_pipeline"),
+            layout: Some(&body_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("corona_vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("corona_fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(additive_blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let prominence_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("solar_prominence_pipeline"),
+            layout: Some(&body_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("prominence_vs"),
+                buffers: &[Some(SphereVertex::layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("prominence_fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(additive_blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let patch_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cdlod_patch_pipeline"),
+            layout: Some(&patch_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("patch_vs"),
+                buffers: &[Some(SphereVertex::layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("patch_fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Back),
+                front_face: wgpu::FrontFace::Ccw,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -366,7 +684,7 @@ impl BrahmandRenderer {
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None, // Visible from both North and South ring planes!
+                cull_mode: None,
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -430,14 +748,7 @@ impl BrahmandRenderer {
                 entry_point: Some("point_fs"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: color_format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent::OVER,
-                    }),
+                    blend: Some(additive_blend),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
@@ -507,14 +818,7 @@ impl BrahmandRenderer {
                 entry_point: Some("point_fs"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: color_format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent::OVER,
-                    }),
+                    blend: Some(additive_blend),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
@@ -535,7 +839,7 @@ impl BrahmandRenderer {
             cache: None,
         });
 
-        let (sphere_verts, sphere_idx) = build_unit_sphere(96, 64);
+        let (sphere_verts, sphere_idx) = build_unit_sphere(128, 80);
         let sphere_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("unit_sphere_vb"),
             contents: bytemuck::cast_slice(&sphere_verts),
@@ -547,7 +851,19 @@ impl BrahmandRenderer {
             usage: wgpu::BufferUsages::INDEX,
         });
 
-        let (ring_verts, ring_idx) = build_saturn_ring_disk(180, 1.110, 2.327);
+        let (patch_verts, patch_idx) = build_cdlod_patch_grid(16);
+        let patch_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cdlod_patch_vb"),
+            contents: bytemuck::cast_slice(&patch_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let patch_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cdlod_patch_ib"),
+            contents: bytemuck::cast_slice(&patch_idx),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+
+        let (ring_verts, ring_idx) = build_saturn_ring_disk(220, 1.110, 2.327);
         let ring_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("saturn_ring_vb"),
             contents: bytemuck::cast_slice(&ring_verts),
@@ -559,7 +875,7 @@ impl BrahmandRenderer {
             usage: wgpu::BufferUsages::INDEX,
         });
 
-        let line_capacity = 32_768usize;
+        let line_capacity = 49_152usize;
         let line_vb = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("orbit_line_vb"),
             size: (line_capacity * std::mem::size_of::<LineVertex>()) as u64,
@@ -575,11 +891,15 @@ impl BrahmandRenderer {
             height: height.max(1),
             depth_view,
             frame_uniform_buf,
+            solar_uniform_buf,
             frame_bind_group,
             body_bgl,
             body_slots: HashMap::new(),
             sky_pipeline,
             planet_pipeline,
+            corona_pipeline,
+            prominence_pipeline,
+            patch_pipeline,
             ring_pipeline,
             line_pipeline,
             star_pipeline,
@@ -588,6 +908,17 @@ impl BrahmandRenderer {
             sphere_vb,
             sphere_ib,
             sphere_index_count: sphere_idx.len() as u32,
+            patch_vb,
+            patch_ib,
+            patch_index_count: patch_idx.len() as u32,
+            patch_uniform_buf,
+            patch_bind_group,
+            tile_atlas,
+            quadtree: SphericalQuadtreeSelector::new(),
+            prominence_vb: None,
+            prominence_ib: None,
+            prominence_index_count: 0,
+            noaa_regions: Vec::new(),
             ring_vb,
             ring_ib,
             ring_index_count: ring_idx.len() as u32,
@@ -605,13 +936,52 @@ impl BrahmandRenderer {
         }
     }
 
+    /// Upload live NOAA SWPC solar active regions (`noaa-swpc-solar-regions.json`) and build
+    /// matching 3D magnetic coronal loop prominence arches anchored to each active sunspot group!
+    pub fn upload_noaa_solar_regions(
+        &mut self,
+        device: &wgpu::Device,
+        regions: &[SolarActiveRegionSnapshot],
+    ) {
+        self.noaa_regions = regions.to_vec();
+        let arch_specs: Vec<(f32, f32, f32, f32)> = regions
+            .iter()
+            .take(16)
+            .map(|r| {
+                (
+                    r.latitude_deg.to_radians() as f32,
+                    (-r.longitude_deg).to_radians() as f32,
+                    r.angular_radius_rad() as f32,
+                    r.magnetic_activity_intensity(),
+                )
+            })
+            .collect();
+        let (p_verts, p_idx) = build_solar_prominence_arches(&arch_specs);
+        if p_idx.is_empty() {
+            self.prominence_vb = None;
+            self.prominence_ib = None;
+            self.prominence_index_count = 0;
+            return;
+        }
+        self.prominence_vb = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("solar_prominence_vb"),
+            contents: bytemuck::cast_slice(&p_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        }));
+        self.prominence_ib = Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("solar_prominence_ib"),
+            contents: bytemuck::cast_slice(&p_idx),
+            usage: wgpu::BufferUsages::INDEX,
+        }));
+        self.prominence_index_count = p_idx.len() as u32;
+    }
+
     /// Upload all real 3D ESA Gaia DR3 stars propagated via exact proper motion to `epoch_year`
-    /// onto Apple Silicon Metal GPU VRAM for zero-overhead 120+ FPS instanced rendering!
+    /// onto GPU VRAM for 1-draw-call instanced rendering!
     pub fn upload_gaia_stars(&mut self, device: &wgpu::Device, stars: &[GaiaStarRecord]) {
         self.upload_gaia_stars_at_year(device, stars, 2026.99);
     }
 
-    /// Upload all real 3D ESA Gaia DR3 stars propagated via `pmRA/pmDec` to deep-time `target_year` (`M4.01`).
     pub fn upload_gaia_stars_at_year(
         &mut self,
         device: &wgpu::Device,
@@ -628,7 +998,6 @@ impl BrahmandRenderer {
             let dir64 = propagate_gaia_star_icrs_at_year(s, target_year);
             let dir = [dir64[0] as f32, dir64[1] as f32, dir64[2] as f32];
             let rgb = blackbody_rgb_from_bp_rp(s.bp_rp);
-            // Physically calibrated Pogson brightness & crisp pinpoint diameter (`1.2..4.8 px`)
             let mag = s.phot_g_mean_mag.clamp(-1.5, 9.5) as f32;
             let flux = 10.0_f32.powf(-0.34 * (mag - 2.0)).clamp(0.08, 2.2);
             let size_px = (1.35 + (6.5 - mag).clamp(0.0, 8.0) * 0.42).clamp(1.2, 4.8);
@@ -652,11 +1021,16 @@ impl BrahmandRenderer {
         self.star_vb = Some(buf);
     }
 
-    /// Upload the physically grounded 3D Milky Way Galaxy (`M2.01`: Reid et al. 2019 4-Arm
-    /// Logarithmic Spiral + Galactic Bar + H-alpha HII + OpenNGC Nebulae & Clusters) onto Metal VRAM!
-    pub fn upload_milky_way_galaxy(&mut self, device: &wgpu::Device, openngc: &[OpenNgcObject]) {
+    /// Upload 3D Milky Way Galaxy (Reid 2019 4-Arm Spiral + OpenNGC nebulae/clusters + ALL `4,877`
+    /// NASA Exoplanet Host Systems) in ONE batched GPU instanced buffer!
+    pub fn upload_milky_way_galaxy(
+        &mut self,
+        device: &wgpu::Device,
+        openngc: &[OpenNgcObject],
+        exo_systems: &[ExoplanetHostSystem],
+    ) {
         let tracers = sample_milky_way_structure(30_000);
-        let mut instances = Vec::with_capacity(tracers.len() + 2_500);
+        let mut instances = Vec::with_capacity(tracers.len() + 3_000 + exo_systems.len());
         for t in tracers {
             instances.push(PointInstance {
                 pos_size: [
@@ -668,7 +1042,6 @@ impl BrahmandRenderer {
                 color_alpha: [t.rgb[0], t.rgb[1], t.rgb[2], t.alpha],
             });
         }
-        // Overlay real OpenNGC Messier/NGC emission/planetary nebulae & globular/open clusters in 3D kpc!
         for obj in openngc {
             let (dist_kpc, rgb, size_px, alpha) = match obj.kind {
                 DeepSkyKind::EmissionOrHiiNebula => (1.4, [1.0, 0.34, 0.56], 5.4, 0.82),
@@ -693,14 +1066,33 @@ impl BrahmandRenderer {
                 color_alpha: [rgb[0], rgb[1], rgb[2], alpha],
             });
         }
-        // Highlight Solar System neighborhood (`0, 0, 0`) in Luminous Sage & Sgr A* core in warm gold
+        // Overlay ALL 4,877 real NASA Exoplanet Host Systems in exact 3D kpc around the Sun!
+        for sys in exo_systems {
+            let p_pc = sys.icrs_position_pc();
+            let rgb = if sys.has_habitable_zone_planet {
+                [0.50, 0.92, 0.44] // Luminous Sage for habitable-zone systems
+            } else {
+                let bb = blackbody_rgb_from_teff(sys.st_teff_k);
+                [bb[0], bb[1], bb[2]]
+            };
+            let sz = if sys.planet_indices.len() >= 4 { 4.2 } else { 2.4 };
+            instances.push(PointInstance {
+                pos_size: [
+                    (p_pc[0] / 1_000.0) as f32,
+                    (p_pc[1] / 1_000.0) as f32,
+                    (p_pc[2] / 1_000.0) as f32,
+                    sz,
+                ],
+                color_alpha: [rgb[0], rgb[1], rgb[2], 0.72],
+            });
+        }
         let sgr_a = galactic_vec_to_icrs([SUN_GALACTOCENTRIC_R0_KPC, 0.0, -SUN_GALACTIC_Z0_KPC]);
         instances.push(PointInstance {
             pos_size: [sgr_a[0] as f32, sgr_a[1] as f32, sgr_a[2] as f32, 16.0],
             color_alpha: [1.0, 0.92, 0.72, 0.95],
         });
         instances.push(PointInstance {
-            pos_size: [0.0, 0.0, 0.0, 7.5],
+            pos_size: [0.0, 0.0, 0.0, 8.0],
             color_alpha: [0.50, 0.88, 0.42, 0.95],
         });
         let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -712,21 +1104,22 @@ impl BrahmandRenderer {
         self.galaxy_vb = Some(buf);
     }
 
-    /// Upload ALL real Cosmicflows-4/3 extragalactic galaxies (`M3.01`) color-coded by cosmological
-    /// redshift `z` onto Apple Silicon Metal VRAM for 1-draw-call `10^26 m` Cosmic Web rendering!
+    /// Upload ALL `25,000` Cosmicflows-4 + real `OpenNGC` extragalactic galaxies into ONE batched
+    /// GPU instanced buffer (`10^26 m` Cosmic Web in 1 draw call!).
     pub fn upload_extragalactic_cosmos(
         &mut self,
         device: &wgpu::Device,
         galaxies: &[ExtragalacticObject],
+        openngc: &[OpenNgcObject],
     ) {
-        let mut instances = Vec::with_capacity(galaxies.len() + EXTRAGALACTIC_LANDMARKS.len() + 1);
+        let mut instances =
+            Vec::with_capacity(galaxies.len() + openngc.len() + EXTRAGALACTIC_LANDMARKS.len() + 1);
         for g in galaxies {
             let ra = g.ra_deg.to_radians();
             let dec = g.dec_deg.to_radians();
             let (sd, cd) = dec.sin_cos();
             let (sr, cr) = ra.sin_cos();
             let d = g.distance_mpc;
-            // Redshift color ramp: Local Group cyan -> Virgo sage -> Great Attractor gold -> Coma coral -> High-z violet
             let t = (g.redshift_z / 0.06).clamp(0.0, 1.0) as f32;
             let rgb = if t < 0.25 {
                 let u = t / 0.25;
@@ -739,8 +1132,8 @@ impl BrahmandRenderer {
                 [0.98 - 0.18 * u, 0.76 - 0.34 * u, 0.33 + 0.55 * u]
             };
             let richness = (g.group_members as f32).ln_1p().clamp(0.0, 4.0);
-            let size_px = 1.9 + richness * 0.85;
-            let alpha = (0.38 + richness * 0.14).clamp(0.32, 0.92);
+            let size_px = 2.6 + richness * 1.15;
+            let alpha = (0.58 + richness * 0.14).clamp(0.52, 0.96);
             instances.push(PointInstance {
                 pos_size: [
                     (d * cd * cr) as f32,
@@ -751,7 +1144,28 @@ impl BrahmandRenderer {
                 color_alpha: [rgb[0], rgb[1], rgb[2], alpha],
             });
         }
-        // Highlight Local Group & major supercluster landmarks
+        // Include real OpenNGC catalog galaxies (`G` / `GPair` / `GGroup`) in the local supercluster shell!
+        for obj in openngc {
+            if !matches!(obj.kind, DeepSkyKind::Galaxy | DeepSkyKind::GalaxyPairOrGroup) {
+                continue;
+            }
+            let ra = obj.ra_deg.to_radians();
+            let dec = obj.dec_deg.to_radians();
+            let (sd, cd) = dec.sin_cos();
+            let (sr, cr) = ra.sin_cos();
+            // Estimate photometric distance shell from real V-magnitude (calibrated M_V ~ -20.5)
+            let vmag = obj.v_mag.unwrap_or(13.8).clamp(4.0, 17.5);
+            let d_mpc = (10.0_f64.powf((vmag + 20.5 - 25.0) / 5.0)).clamp(0.8, 140.0);
+            instances.push(PointInstance {
+                pos_size: [
+                    (d_mpc * cd * cr) as f32,
+                    (d_mpc * cd * sr) as f32,
+                    (d_mpc * sd) as f32,
+                    2.8,
+                ],
+                color_alpha: [0.68, 0.88, 1.0, 0.65],
+            });
+        }
         for lm in EXTRAGALACTIC_LANDMARKS {
             let ra = lm.ra_deg.to_radians();
             let dec = lm.dec_deg.to_radians();
@@ -762,13 +1176,13 @@ impl BrahmandRenderer {
                     (lm.distance_mpc * cd * cr) as f32,
                     (lm.distance_mpc * cd * sr) as f32,
                     (lm.distance_mpc * sd) as f32,
-                    7.2,
+                    7.4,
                 ],
                 color_alpha: [0.50, 0.90, 0.44, 0.95],
             });
         }
         instances.push(PointInstance {
-            pos_size: [0.0, 0.0, 0.0, 8.5],
+            pos_size: [0.0, 0.0, 0.0, 9.0],
             color_alpha: [0.50, 0.95, 0.45, 0.98],
         });
         let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -788,8 +1202,6 @@ impl BrahmandRenderer {
         self.cosmos_count as usize
     }
 
-    /// Propagate and upload all real NASA/JPL SBDB asteroids at exact heliocentric ICRS `AU`
-    /// coordinates for `jd_tdb` into GPU VRAM for 1-draw-call instanced rendering!
     pub fn upload_sbdb_asteroids(
         &mut self,
         device: &wgpu::Device,
@@ -805,10 +1217,10 @@ impl BrahmandRenderer {
         for a in asteroids {
             let p_au = sbdb_asteroid_heliocentric_icrs_au(a, jd_tdb);
             let (rgb, size_px, alpha) = match a.orbit_class.as_str() {
-                "APO" | "ATE" | "AMO" | "IEO" => ([0.50, 0.88, 0.42], 2.2, 0.78), // NEOs: Luminous Sage accent
-                "TJN" => ([0.95, 0.76, 0.46], 2.0, 0.62),                         // Jupiter Trojans: warm amber
-                "CEN" | "TNO" => ([0.62, 0.80, 0.98], 2.0, 0.56),                 // Outer Centaurs/TNOs
-                _ => ([0.84, 0.79, 0.70], 1.65, 0.42),                            // Main Belt silicate/carbon dust
+                "APO" | "ATE" | "AMO" | "IEO" => ([0.50, 0.88, 0.42], 2.2, 0.78),
+                "TJN" => ([0.95, 0.76, 0.46], 2.0, 0.62),
+                "CEN" | "TNO" => ([0.62, 0.80, 0.98], 2.0, 0.56),
+                _ => ([0.84, 0.79, 0.70], 1.65, 0.42),
             };
             instances.push(PointInstance {
                 pos_size: [p_au[0] as f32, p_au[1] as f32, p_au[2] as f32, size_px],
@@ -853,15 +1265,30 @@ impl BrahmandRenderer {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target_view: &wgpu::TextureView,
-        scene: &RenderSceneInput<'_>,
+        mut scene: RenderSceneInput<'_>,
     ) -> RenderStats {
+        let budget = scene.performance_tier.budget();
         let aspect = (self.width as f32) / (self.height as f32).max(1.0);
         let view = scene.camera.view_matrix_at_origin();
         let proj = scene.camera.reverse_z_projection(aspect);
         let view_proj = proj * view;
         let inv_view_proj = view_proj.inverse();
 
-        // Find exact Sun, Earth, and Moon SSB positions in f64 meters
+        // Dispatch Live 3D Multi-Planet Exoplanet System view if active (`Pillar D`)!
+        if scene.cosmic_mode == CosmicSceneMode::ExoplanetSystem
+            && let Some(exo_sys) = scene.exoplanet_system
+        {
+            return self.encode_exoplanet_system_pass(
+                device,
+                queue,
+                encoder,
+                target_view,
+                exo_sys,
+                &scene,
+                aspect,
+            );
+        }
+
         let sun_pos = find_body_ssb(scene.bodies, NAIF_SUN).unwrap_or(DVec3::ZERO);
         let earth_pos = find_body_ssb(scene.bodies, NAIF_EARTH);
         let moon_pos = find_body_ssb(scene.bodies, NAIF_MOON);
@@ -872,19 +1299,52 @@ impl BrahmandRenderer {
             .map(|b| b.radii_m[0])
             .unwrap_or(1_737_400.0);
 
+        // Compute Sun Earth-facing Central-Meridian longitude in Sun body-fixed coordinates so
+        // live NOAA SWPC sunspots appear at their EXACT observed heliographic locations!
+        let sun_rot = scene
+            .bodies
+            .iter()
+            .find(|b| b.naif_id == NAIF_SUN)
+            .map(|b| b.icrf_to_body_fixed)
+            .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        let cm_lon_rad = if let Some(ep) = earth_pos {
+            let to_e_bf = mat3_dvec_rowmajor(&sun_rot, ep - sun_pos);
+            to_e_bf.y.atan2(to_e_bf.x) as f32
+        } else {
+            0.0_f32
+        };
+
+        let mut solar_u = SolarUniforms {
+            params: [
+                self.noaa_regions.len().min(16) as f32,
+                scene.solar_time_days,
+                budget.shader_lod,
+                5_778.0,
+            ],
+            star_tint_corona: [1.0, 0.96, 0.88, 1.0],
+            regions: [[0.0; 4]; 16],
+        };
+        for (i, r) in self.noaa_regions.iter().take(16).enumerate() {
+            solar_u.regions[i] = [
+                r.latitude_deg.to_radians() as f32,
+                cm_lon_rad - (r.longitude_deg.to_radians() as f32),
+                (r.angular_radius_rad() as f32).max(0.036),
+                r.magnetic_activity_intensity(),
+            ];
+        }
+        queue.write_buffer(&self.solar_uniform_buf, 0, bytemuck::bytes_of(&solar_u));
+
         let cam_to_sun = (sun_pos - scene.camera.position_ssb_m).normalize_or_zero();
         let live_sky_flag = if matches!(scene.camera.mode, CameraMode::LiveEarthSky { .. }) {
             1.0_f32
         } else {
             0.0_f32
         };
-
         let cam_rel_sun_au = (scene.camera.position_ssb_m - sun_pos) / AU_METERS;
         let cam_dist_au = match scene.camera.mode {
             CameraMode::TargetOrbit { distance_m, .. } => distance_m / AU_METERS,
             CameraMode::LiveEarthSky { .. } => 0.0,
         };
-        // Smoothly reveal the 60,000-body real Main Belt & Trojans at interplanetary scale (>= 0.15 AU)
         let asteroid_vis = if scene.show_asteroids && live_sky_flag < 0.5 {
             ((cam_dist_au - 0.12) / 0.65).clamp(0.0, 1.0) as f32
         } else {
@@ -892,7 +1352,7 @@ impl BrahmandRenderer {
         };
 
         let (cam_rel_aux, is_cosmic_scale) = match scene.cosmic_mode {
-            CosmicSceneMode::SolarSystem => (
+            CosmicSceneMode::SolarSystem | CosmicSceneMode::ExoplanetSystem => (
                 [
                     cam_rel_sun_au.x as f32,
                     cam_rel_sun_au.y as f32,
@@ -952,170 +1412,20 @@ impl BrahmandRenderer {
         };
         queue.write_buffer(&self.frame_uniform_buf, 0, bytemuck::bytes_of(&frame_u));
 
-        // In 3D Milky Way Galaxy (M2.01) or Extragalactic Cosmic Web (M3.01) modes, render volumetric cosmic cloud!
+        // 3D Milky Way Galaxy (M2.01) or Extragalactic Cosmic Web (M3.01) + 3D Cosmic Velocity Vectors!
         if is_cosmic_scale {
-            let mut projections = Vec::new();
-            let project_cosmic = |world_pt: [f64; 3], cam_pt: [f32; 3], scale: f32| -> Option<(f32, f32, f64)> {
-                let rel = Vec3::new(
-                    (world_pt[0] as f32 - cam_pt[0]) * scale,
-                    (world_pt[1] as f32 - cam_pt[1]) * scale,
-                    (world_pt[2] as f32 - cam_pt[2]) * scale,
-                );
-                let dist = ((world_pt[0] - cam_pt[0] as f64).powi(2)
-                    + (world_pt[1] - cam_pt[1] as f64).powi(2)
-                    + (world_pt[2] - cam_pt[2] as f64).powi(2))
-                .sqrt();
-                let clip = view_proj * Vec4::new(rel.x, rel.y, rel.z, 1.0);
-                if clip.w <= 0.0 {
-                    return None;
-                }
-                let ndc = clip.truncate() / clip.w;
-                if ndc.x.abs() > 1.0 || ndc.y.abs() > 1.0 {
-                    return None;
-                }
-                let sx = (ndc.x * 0.5 + 0.5) * (self.width as f32);
-                let sy = (0.5 - ndc.y * 0.5) * (self.height as f32);
-                Some((sx, sy, dist))
-            };
-
-            let mut cosmic_points_drawn = 0usize;
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("brahmand_cosmic_pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color {
-                                r: 0.004,
-                                g: 0.007,
-                                b: 0.012,
-                                a: 1.0,
-                            }),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.depth_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(0.0),
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-
-                match scene.cosmic_mode {
-                    CosmicSceneMode::MilkyWayGalaxy { cam_pos_kpc } => {
-                        if self.galaxy_count > 0
-                            && let Some(vb) = &self.galaxy_vb
-                        {
-                            pass.set_pipeline(&self.cosmic_pipeline);
-                            pass.set_bind_group(0, &self.frame_bind_group, &[]);
-                            pass.set_vertex_buffer(0, vb.slice(..));
-                            pass.draw(0..6, 0..self.galaxy_count);
-                            cosmic_points_drawn = self.galaxy_count as usize;
-                        }
-                        let sgr_a = galactic_vec_to_icrs([SUN_GALACTOCENTRIC_R0_KPC, 0.0, -SUN_GALACTIC_Z0_KPC]);
-                        let perseus = galactic_vec_to_icrs([-2.2, 5.2, 0.0]);
-                        let scutum = galactic_vec_to_icrs([5.0, -3.5, 0.0]);
-                        let landmarks: &[(&str, [f64; 3], [u8; 3])] = &[
-                            ("Sgr A* Galactic Center (SMBH 4.3e6 Msun)", sgr_a, [255, 224, 150]),
-                            ("Solar System (R0 = 8.18 kpc · Orion Spur)", [0.0, 0.0, 0.0], [127, 217, 107]),
-                            ("Perseus Spiral Arm (BeSSeL VLBI)", perseus, [140, 200, 255]),
-                            ("Scutum-Centaurus Arm", scutum, [155, 195, 255]),
-                        ];
-                        for (idx, &(lbl, pt, rgb)) in landmarks.iter().enumerate() {
-                            if let Some((sx, sy, dkpc)) = project_cosmic(pt, cam_pos_kpc, 1_000.0) {
-                                projections.push(ScreenProjection {
-                                    naif_id: -100 - idx as i32,
-                                    name: format!("{lbl} ({dkpc:.1} kpc)"),
-                                    screen_x: sx,
-                                    screen_y: sy,
-                                    distance_m: dkpc * 3.085_677_58e19,
-                                    apparent_radius_px: 3.0,
-                                    apparent_magnitude: -2.0,
-                                    accent_rgb: rgb,
-                                });
-                            }
-                        }
-                    }
-                    CosmicSceneMode::ExtragalacticCosmos { cam_pos_mpc } => {
-                        if self.cosmos_count > 0
-                            && let Some(vb) = &self.cosmos_vb
-                        {
-                            pass.set_pipeline(&self.cosmic_pipeline);
-                            pass.set_bind_group(0, &self.frame_bind_group, &[]);
-                            pass.set_vertex_buffer(0, vb.slice(..));
-                            pass.draw(0..6, 0..self.cosmos_count);
-                            cosmic_points_drawn = self.cosmos_count as usize;
-                        }
-                        if let Some((sx, sy, dmpc)) = project_cosmic([0.0, 0.0, 0.0], cam_pos_mpc, 150.0) {
-                            projections.push(ScreenProjection {
-                                naif_id: -200,
-                                name: format!("Local Group: Milky Way · M31 · M33 ({dmpc:.0} Mpc)"),
-                                screen_x: sx,
-                                screen_y: sy,
-                                distance_m: dmpc * 3.085_677_58e22,
-                                apparent_radius_px: 3.5,
-                                apparent_magnitude: -2.0,
-                                accent_rgb: [127, 217, 107],
-                            });
-                        }
-                        for (idx, lm) in EXTRAGALACTIC_LANDMARKS.iter().enumerate() {
-                            // At > 50 Mpc cosmic-web overview, sub-2 Mpc Local Group galaxies sit < 2 px from origin
-                            if lm.distance_mpc < 2.5 {
-                                continue;
-                            }
-                            let ra = lm.ra_deg.to_radians();
-                            let dec = lm.dec_deg.to_radians();
-                            let (sd, cd) = dec.sin_cos();
-                            let (sr, cr) = ra.sin_cos();
-                            let pt = [
-                                lm.distance_mpc * cd * cr,
-                                lm.distance_mpc * cd * sr,
-                                lm.distance_mpc * sd,
-                            ];
-                            if let Some((sx, sy, _)) = project_cosmic(pt, cam_pos_mpc, 150.0) {
-                                let too_close = projections
-                                    .iter()
-                                    .any(|p| (p.screen_x - sx).abs() < 260.0 && (p.screen_y - sy).abs() < 22.0);
-                                if too_close || sx > (self.width as f32 - 360.0) {
-                                    continue;
-                                }
-                                projections.push(ScreenProjection {
-                                    naif_id: -201 - idx as i32,
-                                    name: format!("{} · {:.1} Mpc · z={:.4}", lm.name, lm.distance_mpc, lm.redshift_z),
-                                    screen_x: sx,
-                                    screen_y: sy,
-                                    distance_m: lm.distance_mpc * 3.085_677_58e22,
-                                    apparent_radius_px: 3.0,
-                                    apparent_magnitude: -1.0,
-                                    accent_rgb: [120, 216, 255],
-                                });
-                            }
-                        }
-                    }
-                    CosmicSceneMode::SolarSystem => {}
-                }
-            }
-            return RenderStats {
-                bodies_drawn: 0,
-                orbit_vertices: 0,
-                stars_drawn: 0,
-                asteroids_drawn: 0,
-                cosmic_points_drawn,
-                real_textures_loaded: self.textures.loaded_real_count,
-                projections,
-            };
+            return self.encode_cosmic_scale_pass(
+                queue,
+                encoder,
+                target_view,
+                &scene,
+                view_proj,
+                budget.max_cosmic_points as u32,
+            );
         }
 
-        // Build exact 1:1 camera-relative orbital trajectory line vertices
-        let mut line_verts = Vec::new();
+        // Build 1:1 orbital trajectories + Pillar C 3D Velocity Direction Arrows!
+        let mut line_verts: Vec<LineVertex> = Vec::with_capacity(4_096);
         if scene.show_orbits && live_sky_flag < 0.5 {
             for orb in scene.orbits {
                 if orb.points_ssb_m.len() < 2 {
@@ -1140,17 +1450,60 @@ impl BrahmandRenderer {
                     }
                 }
             }
-            if !line_verts.is_empty() {
-                queue.write_buffer(&self.line_vb, 0, bytemuck::cast_slice(&line_verts));
+        }
+        // Pillar C: 3D orbital velocity vector arrow on the selected body + Galactic Apex arrow on Sun!
+        if scene.show_velocity_vectors
+            && live_sky_flag < 0.5
+            && let Some(sb) = scene.bodies.iter().find(|b| b.naif_id == scene.selected_body)
+        {
+            let b_ssb = grid_to_dvec3(&sb.ssb_grid_position);
+            let rel_m = b_ssb - scene.camera.position_ssb_m;
+            let (virt_c, scale_f) = to_virtual_camera_relative(rel_m);
+            let r_virt = (sb.radii_m[0].max(1_000.0) * scale_f) as f32;
+            let vel_dir = if sb.naif_id == NAIF_SUN {
+                let cm = cosmic_motion_telemetry();
+                Vec3::new(
+                    cm.galactic_orbit_dir_icrs[0] as f32,
+                    cm.galactic_orbit_dir_icrs[1] as f32,
+                    cm.galactic_orbit_dir_icrs[2] as f32,
+                )
+            } else {
+                let sun_v = scene
+                    .bodies
+                    .iter()
+                    .find(|b| b.naif_id == NAIF_SUN)
+                    .map(|b| b.velocity_m_s)
+                    .unwrap_or([0.0; 3]);
+                let dv = DVec3::new(
+                    sb.velocity_m_s[0] - sun_v[0],
+                    sb.velocity_m_s[1] - sun_v[1],
+                    sb.velocity_m_s[2] - sun_v[2],
+                );
+                dv.normalize_or_zero().as_vec3()
+            };
+            if vel_dir.length_squared() > 0.5 {
+                let arrow_len = (r_virt * 1.45).max(virt_c.length() * 0.14);
+                let start = virt_c + vel_dir * (r_virt * 1.12);
+                let col = if sb.naif_id == NAIF_SUN {
+                    [0.38, 0.72, 1.0, 0.92]
+                } else {
+                    [0.50, 0.88, 0.42, 0.95]
+                };
+                push_3d_arrow(&mut line_verts, self.line_capacity, start, vel_dir, arrow_len, col);
             }
         }
+        if !line_verts.is_empty() {
+            queue.write_buffer(&self.line_vb, 0, bytemuck::cast_slice(&line_verts));
+        }
 
-        // Prepare per-body GPU uniforms & screen projections (100% TRUE 1:1 ANGULAR SCALE!)
+        // Prepare per-body uniforms & evaluate CDLOD spherical quadtree patches on focused planet!
         let mut draw_order: Vec<(i32, f64)> = Vec::with_capacity(scene.bodies.len());
         let mut projections = Vec::with_capacity(scene.bodies.len());
+        let mut active_patch_draws: Vec<(i32, u32)> = Vec::new();
+        let mut selected_qt_patches = 0usize;
+        let mut deepest_qt_zoom = 0u8;
 
         for b in scene.bodies {
-            // In Live Earth Sky mode, do not draw Earth from inside its own surface!
             if live_sky_flag > 0.5 && b.naif_id == NAIF_EARTH {
                 continue;
             }
@@ -1161,7 +1514,6 @@ impl BrahmandRenderer {
                 continue;
             }
 
-            // Ensure GPU slot exists for this NAIF body
             self.ensure_body_slot(device, b.naif_id);
 
             let (virt_center, scale_factor) = to_virtual_camera_relative(rel_m);
@@ -1169,8 +1521,8 @@ impl BrahmandRenderer {
             let r_eq2 = b.radii_m[1].max(r_eq);
             let r_pol = b.radii_m[2].max(r_eq * 0.5);
             let c_over_a = (r_pol / r_eq) as f32;
+            let alt_norm = ((dist_m - r_eq).max(0.0) / r_eq) as f32;
 
-            // Body-fixed -> ICRS rotation matrix is transpose of `icrf_to_body_fixed`!
             let r_bf_to_icrs = transpose_mat4(&b.icrf_to_body_fixed);
             let scale_vec = Vec3::new(
                 (r_eq * scale_factor) as f32,
@@ -1184,14 +1536,12 @@ impl BrahmandRenderer {
             let body_to_sun = (sun_pos - b_ssb).normalize_or_zero();
             let (kind_f, atmo_rgb, atmo_str) = body_optical_profile(b.naif_id);
 
-            // Live analytic Lunar eclipse umbra shadow data for Earth!
             let mut eclipse_moon = [0.0f32; 4];
-            let mut sun_ang_rad = 0.00465_f32; // ~0.266° solar radius at 1 AU
+            let mut sun_ang_rad = 0.00465_f32;
             if b.naif_id == NAIF_EARTH
                 && let (Some(ep), Some(mp)) = (earth_pos, moon_pos)
             {
                 let m_rel_icrs = mp - ep;
-                // Transform Moon into Earth body-fixed frame normalized by Earth R_eq
                 let m_bf = mat3_dvec_rowmajor(&b.icrf_to_body_fixed, m_rel_icrs) / r_eq;
                 eclipse_moon = [
                     m_bf.x as f32,
@@ -1203,8 +1553,7 @@ impl BrahmandRenderer {
                 sun_ang_rad = (695_700_000.0 / d_sun) as f32;
             }
 
-            let has_clouds = if b.naif_id == NAIF_EARTH && self.textures.earth_clouds.is_real_asset
-            {
+            let has_clouds = if b.naif_id == NAIF_EARTH && self.textures.earth_clouds.is_real_asset {
                 1.0
             } else {
                 0.0
@@ -1227,6 +1576,12 @@ impl BrahmandRenderer {
                 atmo_color_strength: [atmo_rgb[0], atmo_rgb[1], atmo_rgb[2], atmo_str],
                 eclipse_moon,
                 extra_params: [sun_ang_rad, has_clouds, has_night, c_over_a],
+                zoom_params: [
+                    alt_norm,
+                    1.0,
+                    if b.naif_id == NAIF_SUN { cm_lon_rad } else { 0.0 },
+                    0.0,
+                ],
             };
 
             if let Some(slot) = self.body_slots.get(&b.naif_id) {
@@ -1234,8 +1589,112 @@ impl BrahmandRenderer {
                 draw_order.push((b.naif_id, dist_m));
             }
 
-            // Compute exact screen-space projection + real apparent magnitude for HUD target reticles
-            // (Skip distant background bodies physically occluded behind a foreground planet globe!)
+            // Pillar A: Run Spherical Quadtree CDLOD patch selection & non-blocking tile streaming when zoomed close!
+            let primary_layer = TileLayerKind::primary_for_body(b.naif_id);
+            if b.naif_id == scene.selected_body
+                && live_sky_flag < 0.5
+                && alt_norm < 3.4
+                && primary_layer != TileLayerKind::ProceduralPlanetDetail
+            {
+                let cam_bf = mat3_dvec_rowmajor(&b.icrf_to_body_fixed, scene.camera.position_ssb_m - b_ssb);
+                let fwd_bf = mat3_dvec_rowmajor(&b.icrf_to_body_fixed, scene.camera.forward_icrs).normalize_or_zero();
+                let patches = self.quadtree.select_patches(
+                    b.naif_id,
+                    primary_layer,
+                    r_eq,
+                    cam_bf.to_array(),
+                    fwd_bf.to_array(),
+                    scene.camera.fov_y_rad,
+                    self.height as f64,
+                    scene.performance_tier,
+                );
+                selected_qt_patches = patches.len();
+                deepest_qt_zoom = patches.iter().map(|p| p.key.z).max().unwrap_or(0);
+                if let Some(cache) = scene.tile_cache.as_deref_mut() {
+                    cache.poll_completed();
+                    let r_virt = (r_eq * scale_factor) as f32;
+                    for p in patches.iter().take(MAX_GPU_PATCHES) {
+                        cache.request_tile(p.key);
+                        // Also request matching Terrarium DEM elevation tile on Earth (z <= 15)!
+                        let dem_key = if b.naif_id == NAIF_EARTH {
+                            let dz = p.key.z.min(15);
+                            let shift = p.key.z.saturating_sub(dz);
+                            let dk = TileKey {
+                                body_naif_id: NAIF_EARTH,
+                                layer: TileLayerKind::EarthElevationTerrarium,
+                                z: dz,
+                                x: p.key.x >> shift,
+                                y: p.key.y >> shift,
+                            };
+                            cache.request_tile(dk);
+                            Some(dk)
+                        } else {
+                            None
+                        };
+
+                        if let Some(resolved_img) = cache.resolve_with_fallback(p.key)
+                            && let Some(img_layer) = self.tile_atlas.get_or_upload(
+                                queue,
+                                resolved_img.resolved_key,
+                                &resolved_img.bytes,
+                            )
+                        {
+                            let (dem_layer, dem_uv, has_dem) = if let Some(dk) = dem_key
+                                && let Some(res_dem) = cache.resolve_with_fallback(dk)
+                                && let Some(dl) = self.tile_atlas.get_or_upload(
+                                    queue,
+                                    res_dem.resolved_key,
+                                    &res_dem.bytes,
+                                ) {
+                                (dl as f32, res_dem.uv_rect, 1.0_f32)
+                            } else {
+                                (0.0_f32, [0.0, 0.0, 1.0, 1.0], 0.0_f32)
+                            };
+
+                            let slot_idx = active_patch_draws.len();
+                            if slot_idx < MAX_GPU_PATCHES {
+                                let pu = PatchUniforms {
+                                    lat_lon_rad: [
+                                        p.lat_min_deg.to_radians() as f32,
+                                        p.lat_max_deg.to_radians() as f32,
+                                        p.lon_min_deg.to_radians() as f32,
+                                        p.lon_max_deg.to_radians() as f32,
+                                    ],
+                                    imagery_uv: resolved_img.uv_rect,
+                                    dem_uv,
+                                    atlas_params: [
+                                        img_layer as f32,
+                                        dem_layer,
+                                        has_dem,
+                                        (2.5 / r_eq) as f32, // gentle physical relief scaling
+                                    ],
+                                    body_center_virt: [
+                                        virt_center.x,
+                                        virt_center.y,
+                                        virt_center.z,
+                                        r_virt,
+                                    ],
+                                    patch_flags: [
+                                        if primary_layer.is_web_mercator() { 1.0 } else { 0.0 },
+                                        0.0004,
+                                        1.0,
+                                        p.cdlod_morph,
+                                    ],
+                                };
+                                let offset = (slot_idx * PATCH_UNIFORM_STRIDE) as u64;
+                                queue.write_buffer(
+                                    &self.patch_uniform_buf,
+                                    offset,
+                                    bytemuck::bytes_of(&pu),
+                                );
+                                active_patch_draws.push((b.naif_id, offset as u32));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Screen-space reticle projection (occluded distant bodies hidden cleanly)
             let dir_b = rel_m / dist_m;
             let occluded = scene.bodies.iter().any(|other| {
                 if other.naif_id == b.naif_id
@@ -1286,8 +1745,11 @@ impl BrahmandRenderer {
             }
         }
 
-        // Render back-to-front so transparent Saturn rings composite cleanly over distant cosmos!
         draw_order.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        let mut draw_calls = 0usize;
+        let mut stars_drawn = 0usize;
+        let mut asteroids_drawn = 0usize;
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1304,7 +1766,7 @@ impl BrahmandRenderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth_view,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0), // Reverse-Z far = 0.0!
+                        load: wgpu::LoadOp::Clear(0.0),
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -1318,42 +1780,46 @@ impl BrahmandRenderer {
             pass.set_pipeline(&self.sky_pipeline);
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.draw(0..3, 0..1);
+            draw_calls += 1;
 
-            // 1b. GPU-Instanced 3D Planckian ESA Gaia DR3 Starfield (1 instanced draw call for 60k stars!)
-            let mut stars_drawn = 0usize;
+            // 1b. Batched GPU-Instanced Gaia DR3 Starfield (capped cleanly by PerformanceTier!)
+            let capped_stars = self.star_count.min(budget.max_stars as u32);
             if scene.show_gaia_stars
-                && self.star_count > 0
+                && capped_stars > 0
                 && let Some(vb) = &self.star_vb
             {
                 pass.set_pipeline(&self.star_pipeline);
                 pass.set_bind_group(0, &self.frame_bind_group, &[]);
                 pass.set_vertex_buffer(0, vb.slice(..));
-                pass.draw(0..6, 0..self.star_count);
-                stars_drawn = self.star_count as usize;
+                pass.draw(0..6, 0..capped_stars);
+                stars_drawn = capped_stars as usize;
+                draw_calls += 1;
             }
 
-            // 2. Razor-thin real DE440 orbital trajectory polylines
+            // 2. Real DE440 orbital polylines & 3D velocity direction arrows
             if !line_verts.is_empty() {
                 pass.set_pipeline(&self.line_pipeline);
                 pass.set_bind_group(0, &self.frame_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.line_vb.slice(..));
                 pass.draw(0..(line_verts.len() as u32), 0..1);
+                draw_calls += 1;
             }
 
-            // 2b. GPU-Instanced 60,000 Real NASA/JPL SBDB Asteroid Belt & Trojans (1 instanced draw call!)
-            let mut asteroids_drawn = 0usize;
+            // 2b. Batched GPU-Instanced JPL SBDB Asteroid Belt (capped cleanly by PerformanceTier!)
+            let capped_ast = self.asteroid_count.min(budget.max_asteroids as u32);
             if asteroid_vis > 0.001
-                && self.asteroid_count > 0
+                && capped_ast > 0
                 && let Some(vb) = &self.asteroid_vb
             {
                 pass.set_pipeline(&self.asteroid_pipeline);
                 pass.set_bind_group(0, &self.frame_bind_group, &[]);
                 pass.set_vertex_buffer(0, vb.slice(..));
-                pass.draw(0..6, 0..self.asteroid_count);
-                asteroids_drawn = self.asteroid_count as usize;
+                pass.draw(0..6, 0..capped_ast);
+                asteroids_drawn = capped_ast as usize;
+                draw_calls += 1;
             }
 
-            // 3. All 1:1 Physically-Based Oblate Planets, Moons & Sun
+            // 3. All 1:1 Physically-Based Oblate Planets, Moons & Hyper-Realistic Sun
             pass.set_pipeline(&self.planet_pipeline);
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             pass.set_vertex_buffer(0, self.sphere_vb.slice(..));
@@ -1362,10 +1828,51 @@ impl BrahmandRenderer {
                 if let Some(slot) = self.body_slots.get(&naif_id) {
                     pass.set_bind_group(1, &slot.bind_group, &[]);
                     pass.draw_indexed(0..self.sphere_index_count, 0, 0..1);
+                    draw_calls += 1;
                 }
             }
 
-            // 4. Saturn Translucent Cassini Rings (with analytic oblate Saturn shadow!)
+            // 3b. Pillar A: Streamed Spherical Quadtree CDLOD Patches + 3D Terrarium DEM Relief!
+            if !active_patch_draws.is_empty() {
+                pass.set_pipeline(&self.patch_pipeline);
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.patch_vb.slice(..));
+                pass.set_index_buffer(self.patch_ib.slice(..), wgpu::IndexFormat::Uint32);
+                for &(body_id, dyn_off) in &active_patch_draws {
+                    if let Some(slot) = self.body_slots.get(&body_id) {
+                        pass.set_bind_group(1, &slot.bind_group, &[]);
+                        pass.set_bind_group(2, &self.patch_bind_group, &[dyn_off]);
+                        pass.draw_indexed(0..self.patch_index_count, 0, 0..1);
+                        draw_calls += 1;
+                    }
+                }
+            }
+
+            // 3c. Pillar B: Volumetric Solar Corona + Chromospheric Spicules + 3D NOAA Prominence Arches!
+            if live_sky_flag < 0.5
+                && let Some(sun_slot) = self.body_slots.get(&NAIF_SUN)
+            {
+                pass.set_pipeline(&self.corona_pipeline);
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_bind_group(1, &sun_slot.bind_group, &[]);
+                pass.draw(0..6, 0..1);
+                draw_calls += 1;
+
+                if budget.shader_lod >= 1.0
+                    && self.prominence_index_count > 0
+                    && let (Some(pvb), Some(pib)) = (&self.prominence_vb, &self.prominence_ib)
+                {
+                    pass.set_pipeline(&self.prominence_pipeline);
+                    pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                    pass.set_bind_group(1, &sun_slot.bind_group, &[]);
+                    pass.set_vertex_buffer(0, pvb.slice(..));
+                    pass.set_index_buffer(pib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..self.prominence_index_count, 0, 0..1);
+                    draw_calls += 1;
+                }
+            }
+
+            // 4. Saturn Translucent Cassini Rings (fine micro-ringlets + oblate planet shadow!)
             if let Some(sat_slot) = self.body_slots.get(&NAIF_SATURN_BARYCENTER) {
                 pass.set_pipeline(&self.ring_pipeline);
                 pass.set_bind_group(0, &self.frame_bind_group, &[]);
@@ -1373,17 +1880,650 @@ impl BrahmandRenderer {
                 pass.set_vertex_buffer(0, self.ring_vb.slice(..));
                 pass.set_index_buffer(self.ring_ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.ring_index_count, 0, 0..1);
+                draw_calls += 1;
+            }
+        }
+
+        RenderStats {
+            bodies_drawn: draw_order.len(),
+            orbit_vertices: line_verts.len(),
+            stars_drawn,
+            asteroids_drawn,
+            cosmic_points_drawn: 0,
+            real_textures_loaded: self.textures.loaded_real_count,
+            draw_calls_total: draw_calls,
+            active_quadtree_patches: selected_qt_patches,
+            deepest_quadtree_zoom: deepest_qt_zoom,
+            tile_atlas_used_slots: self.tile_atlas.used_slots(),
+            projections,
+        }
+    }
+
+    /// Encode Milky Way Galaxy (`10^21 m`) & Extragalactic Cosmic Web (`10^26 m`) passes with
+    /// batched 1-draw-call GPU instancing + 3D Galactic/CMB velocity vectors!
+    fn encode_cosmic_scale_pass(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        scene: &RenderSceneInput<'_>,
+        view_proj: Mat4,
+        max_points: u32,
+    ) -> RenderStats {
+        let mut projections = Vec::new();
+        let mut line_verts: Vec<LineVertex> = Vec::new();
+        let cm = cosmic_motion_telemetry();
+
+        let project_cosmic =
+            |world_pt: [f64; 3], cam_pt: [f32; 3], scale: f32| -> Option<(f32, f32, f64)> {
+                let rel = Vec3::new(
+                    (world_pt[0] as f32 - cam_pt[0]) * scale,
+                    (world_pt[1] as f32 - cam_pt[1]) * scale,
+                    (world_pt[2] as f32 - cam_pt[2]) * scale,
+                );
+                let dist = ((world_pt[0] - cam_pt[0] as f64).powi(2)
+                    + (world_pt[1] - cam_pt[1] as f64).powi(2)
+                    + (world_pt[2] - cam_pt[2] as f64).powi(2))
+                .sqrt();
+                let clip = view_proj * Vec4::new(rel.x, rel.y, rel.z, 1.0);
+                if clip.w <= 0.0 {
+                    return None;
+                }
+                let ndc = clip.truncate() / clip.w;
+                if ndc.x.abs() > 1.0 || ndc.y.abs() > 1.0 {
+                    return None;
+                }
+                let sx = (ndc.x * 0.5 + 0.5) * (self.width as f32);
+                let sy = (0.5 - ndc.y * 0.5) * (self.height as f32);
+                Some((sx, sy, dist))
+            };
+
+        // Build 3D Galactic / M31 / CMB Dipole motion vectors directly in cosmic space!
+        if scene.show_velocity_vectors {
+            match scene.cosmic_mode {
+                CosmicSceneMode::MilkyWayGalaxy { cam_pos_kpc } => {
+                    let origin = Vec3::new(-cam_pos_kpc[0], -cam_pos_kpc[1], -cam_pos_kpc[2]) * 1_000.0;
+                    let g_dir = Vec3::new(
+                        cm.galactic_orbit_dir_icrs[0] as f32,
+                        cm.galactic_orbit_dir_icrs[1] as f32,
+                        cm.galactic_orbit_dir_icrs[2] as f32,
+                    );
+                    let cmb_dir = Vec3::new(
+                        cm.cmb_dipole_dir_icrs[0] as f32,
+                        cm.cmb_dipole_dir_icrs[1] as f32,
+                        cm.cmb_dipole_dir_icrs[2] as f32,
+                    );
+                    push_3d_arrow(&mut line_verts, self.line_capacity, origin, g_dir, 4_200.0, [0.38, 0.80, 1.0, 0.95]);
+                    push_3d_arrow(&mut line_verts, self.line_capacity, origin, cmb_dir, 5_600.0, [0.98, 0.76, 0.18, 0.92]);
+                }
+                CosmicSceneMode::ExtragalacticCosmos { cam_pos_mpc } => {
+                    let origin = Vec3::new(-cam_pos_mpc[0], -cam_pos_mpc[1], -cam_pos_mpc[2]) * 150.0;
+                    let cmb_dir = Vec3::new(
+                        cm.cmb_dipole_dir_icrs[0] as f32,
+                        cm.cmb_dipole_dir_icrs[1] as f32,
+                        cm.cmb_dipole_dir_icrs[2] as f32,
+                    );
+                    let m31_dir = Vec3::new(
+                        cm.m31_dir_icrs[0] as f32,
+                        cm.m31_dir_icrs[1] as f32,
+                        cm.m31_dir_icrs[2] as f32,
+                    );
+                    push_3d_arrow(&mut line_verts, self.line_capacity, origin, cmb_dir, 8_200.0, [0.98, 0.76, 0.18, 0.96]);
+                    push_3d_arrow(&mut line_verts, self.line_capacity, origin, m31_dir, 4_400.0, [0.50, 0.90, 0.44, 0.92]);
+                }
+                _ => {}
+            }
+            if !line_verts.is_empty() {
+                queue.write_buffer(&self.line_vb, 0, bytemuck::cast_slice(&line_verts));
+            }
+        }
+
+        let mut cosmic_points_drawn = 0usize;
+        let mut draw_calls = 0usize;
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("brahmand_cosmic_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.004,
+                            g: 0.007,
+                            b: 0.012,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            match scene.cosmic_mode {
+                CosmicSceneMode::MilkyWayGalaxy { cam_pos_kpc } => {
+                    let count = self.galaxy_count.min(max_points);
+                    if count > 0
+                        && let Some(vb) = &self.galaxy_vb
+                    {
+                        pass.set_pipeline(&self.cosmic_pipeline);
+                        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                        pass.set_vertex_buffer(0, vb.slice(..));
+                        pass.draw(0..6, 0..count);
+                        cosmic_points_drawn = count as usize;
+                        draw_calls += 1;
+                    }
+                    let sgr_a = galactic_vec_to_icrs([SUN_GALACTOCENTRIC_R0_KPC, 0.0, -SUN_GALACTIC_Z0_KPC]);
+                    let perseus = galactic_vec_to_icrs([-2.2, 5.2, 0.0]);
+                    let scutum = galactic_vec_to_icrs([5.0, -3.5, 0.0]);
+                    let apex_pt = [
+                        cm.galactic_orbit_dir_icrs[0] * 4.4,
+                        cm.galactic_orbit_dir_icrs[1] * 4.4,
+                        cm.galactic_orbit_dir_icrs[2] * 4.4,
+                    ];
+                    let landmarks: &[(&str, [f64; 3], [u8; 3])] = &[
+                        ("Sgr A* Galactic Center (SMBH 4.3e6 Msun)", sgr_a, [255, 224, 150]),
+                        ("Solar System (R0=8.18 kpc · 828k km/h)", [0.0, 0.0, 0.0], [127, 217, 107]),
+                        ("Solar Galactic Apex -> Cygnus (828,000 km/h · 514,495 mph)", apex_pt, [96, 185, 255]),
+                        ("Perseus Spiral Arm (BeSSeL VLBI)", perseus, [140, 200, 255]),
+                        ("Scutum-Centaurus Arm", scutum, [155, 195, 255]),
+                    ];
+                    for (idx, &(lbl, pt, rgb)) in landmarks.iter().enumerate() {
+                        if let Some((sx, sy, dkpc)) = project_cosmic(pt, cam_pos_kpc, 1_000.0) {
+                            projections.push(ScreenProjection {
+                                naif_id: -100 - idx as i32,
+                                name: format!("{lbl} ({dkpc:.1} kpc)"),
+                                screen_x: sx,
+                                screen_y: sy,
+                                distance_m: dkpc * 3.085_677_58e19,
+                                apparent_radius_px: 3.0,
+                                apparent_magnitude: -2.0,
+                                accent_rgb: rgb,
+                            });
+                        }
+                    }
+                }
+                CosmicSceneMode::ExtragalacticCosmos { cam_pos_mpc } => {
+                    let count = self.cosmos_count.min(max_points);
+                    if count > 0
+                        && let Some(vb) = &self.cosmos_vb
+                    {
+                        pass.set_pipeline(&self.cosmic_pipeline);
+                        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                        pass.set_vertex_buffer(0, vb.slice(..));
+                        pass.draw(0..6, 0..count);
+                        cosmic_points_drawn = count as usize;
+                        draw_calls += 1;
+                    }
+                    if let Some((sx, sy, dmpc)) = project_cosmic([0.0, 0.0, 0.0], cam_pos_mpc, 150.0) {
+                        projections.push(ScreenProjection {
+                            naif_id: -200,
+                            name: format!("Local Group (Milky Way · M31 · {dmpc:.0} Mpc)"),
+                            screen_x: sx,
+                            screen_y: sy,
+                            distance_m: dmpc * 3.085_677_58e22,
+                            apparent_radius_px: 3.5,
+                            apparent_magnitude: -2.0,
+                            accent_rgb: [127, 217, 107],
+                        });
+                    }
+                    // Label CMB Dipole bulk-flow vector tip (`2,160,000 km/h · 1,342,162 mph`)!
+                    let cmb_tip = [
+                        cm.cmb_dipole_dir_icrs[0] * 56.0,
+                        cm.cmb_dipole_dir_icrs[1] * 56.0,
+                        cm.cmb_dipole_dir_icrs[2] * 56.0,
+                    ];
+                    if let Some((sx, sy, _)) = project_cosmic(cmb_tip, cam_pos_mpc, 150.0) {
+                        projections.push(ScreenProjection {
+                            naif_id: -250,
+                            name: "CMB Dipole Flow: 2,160,000 km/h · 1,342,162 mph -> Shapley".into(),
+                            screen_x: sx,
+                            screen_y: sy,
+                            distance_m: 56.0 * 3.085_677_58e22,
+                            apparent_radius_px: 3.0,
+                            apparent_magnitude: -2.0,
+                            accent_rgb: [251, 191, 36],
+                        });
+                    }
+                    for (idx, lm) in EXTRAGALACTIC_LANDMARKS.iter().enumerate() {
+                        if lm.distance_mpc < 2.5 {
+                            continue;
+                        }
+                        let ra = lm.ra_deg.to_radians();
+                        let dec = lm.dec_deg.to_radians();
+                        let (sd, cd) = dec.sin_cos();
+                        let (sr, cr) = ra.sin_cos();
+                        let pt = [
+                            lm.distance_mpc * cd * cr,
+                            lm.distance_mpc * cd * sr,
+                            lm.distance_mpc * sd,
+                        ];
+                        if let Some((sx, sy, _)) = project_cosmic(pt, cam_pos_mpc, 150.0) {
+                            let too_close = projections
+                                .iter()
+                                .any(|p| (p.screen_x - sx).abs() < 260.0 && (p.screen_y - sy).abs() < 22.0);
+                            if too_close || sx > (self.width as f32 - 360.0) {
+                                continue;
+                            }
+                            projections.push(ScreenProjection {
+                                naif_id: -201 - idx as i32,
+                                name: format!("{} · {:.1} Mpc · z={:.4}", lm.name, lm.distance_mpc, lm.redshift_z),
+                                screen_x: sx,
+                                screen_y: sy,
+                                distance_m: lm.distance_mpc * 3.085_677_58e22,
+                                apparent_radius_px: 3.0,
+                                apparent_magnitude: -1.0,
+                                accent_rgb: [120, 216, 255],
+                            });
+                        }
+                    }
+                }
+                _ => {}
             }
 
-            RenderStats {
-                bodies_drawn: draw_order.len(),
-                orbit_vertices: line_verts.len(),
-                stars_drawn,
-                asteroids_drawn,
-                cosmic_points_drawn: 0,
-                real_textures_loaded: self.textures.loaded_real_count,
-                projections,
+            if !line_verts.is_empty() {
+                pass.set_pipeline(&self.line_pipeline);
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.line_vb.slice(..));
+                pass.draw(0..(line_verts.len() as u32), 0..1);
+                draw_calls += 1;
             }
+        }
+
+        RenderStats {
+            bodies_drawn: 0,
+            orbit_vertices: line_verts.len(),
+            stars_drawn: 0,
+            asteroids_drawn: 0,
+            cosmic_points_drawn,
+            real_textures_loaded: self.textures.loaded_real_count,
+            draw_calls_total: draw_calls,
+            active_quadtree_patches: 0,
+            deepest_quadtree_zoom: 0,
+            tile_atlas_used_slots: self.tile_atlas.used_slots(),
+            projections,
+        }
+    }
+
+    /// Pillar D: Live 3D Multi-Planet Exoplanet Solar System Pass (any of the `4,877` NASA host systems!).
+    #[allow(clippy::too_many_arguments)]
+    fn encode_exoplanet_system_pass(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        sys: &ExoplanetSystemRenderView,
+        scene: &RenderSceneInput<'_>,
+        aspect: f32,
+    ) -> RenderStats {
+        let budget = scene.performance_tier.budget();
+        let max_orbit_au = sys
+            .planets
+            .iter()
+            .map(|p| p.semi_major_axis_au)
+            .fold(0.06_f64, f64::max)
+            .max(sys.hz_outer_au * 1.1);
+        let focus_center_au = sys
+            .focused_planet_idx
+            .and_then(|i| sys.planets.get(i))
+            .map(|p| DVec3::from_array(p.pos_au))
+            .unwrap_or(DVec3::ZERO);
+
+        let cam_dist_au = sys.cam_distance_au.max(0.002);
+        let (sp, cp) = sys.cam_pitch_rad.sin_cos();
+        let (sy, cy) = sys.cam_yaw_rad.sin_cos();
+        let offset_dir = DVec3::new(cp * cy, cp * sy, sp).normalize();
+        let cam_pos_au = focus_center_au + offset_dir * cam_dist_au;
+        let fwd = (-offset_dir).normalize();
+        let right = fwd.cross(DVec3::Z).normalize_or_zero();
+        let up = right.cross(fwd).normalize_or_zero();
+
+        let view = Mat4::look_to_rh(Vec3::ZERO, fwd.as_vec3(), up.as_vec3());
+        let fov_y = 45.0_f64.to_radians();
+        let proj = {
+            let f = 1.0_f32 / (0.5 * fov_y as f32).tan();
+            Mat4::from_cols_array(&[
+                f / aspect.max(0.1), 0.0, 0.0, 0.0,
+                0.0, f, 0.0, 0.0,
+                0.0, 0.0, 0.0, -1.0,
+                0.0, 0.0, 1.0, 0.0,
+            ])
+        };
+        let view_proj = proj * view;
+        let inv_view_proj = view_proj.inverse();
+        let unit_scale = (2_200.0 / cam_dist_au.max(0.002)) as f32;
+
+        // Upload host star Planckian blackbody color + boiling convection + active starspots!
+        let star_rgb = blackbody_rgb_from_teff(sys.st_teff_k);
+        let mut solar_u = SolarUniforms {
+            params: [4.0, scene.solar_time_days, budget.shader_lod, sys.st_teff_k as f32],
+            star_tint_corona: [star_rgb[0], star_rgb[1], star_rgb[2], 1.15],
+            regions: [[0.0; 4]; 16],
+        };
+        // Seed deterministic magnetic starspot belts scaled to cool M/K/G dwarf magnetic activity
+        let spot_scale = if sys.st_teff_k < 4_000.0 { 0.085 } else { 0.045 };
+        for (i, slot) in solar_u.regions.iter_mut().enumerate().take(4) {
+            let lat = ((i as f32) - 1.5) * 0.24;
+            let lon = (i as f32) * 1.45 + 0.4;
+            *slot = [lat, lon, spot_scale, 0.85];
+        }
+        queue.write_buffer(&self.solar_uniform_buf, 0, bytemuck::bytes_of(&solar_u));
+
+        let to_star = (-cam_pos_au).normalize_or_zero();
+        let frame_u = FrameUniforms {
+            view_proj: view_proj.to_cols_array_2d(),
+            inv_view_proj: inv_view_proj.to_cols_array_2d(),
+            cam_forward: [fwd.x as f32, fwd.y as f32, fwd.z as f32, (0.5 * fov_y).tan() as f32],
+            cam_right: [right.x as f32, right.y as f32, right.z as f32, aspect],
+            cam_up: [up.x as f32, up.y as f32, up.z as f32, 0.0],
+            zenith_sun: [0.0, 0.0, 1.0, -1.0],
+            sun_dir_time: [to_star.x as f32, to_star.y as f32, to_star.z as f32, scene.elapsed_time_s],
+            viewport_px: [
+                self.width as f32,
+                self.height as f32,
+                1.0 / (self.width.max(1) as f32),
+                1.0 / (self.height.max(1) as f32),
+            ],
+            cam_rel_sun_au: [0.0; 4],
+        };
+        queue.write_buffer(&self.frame_uniform_buf, 0, bytemuck::bytes_of(&frame_u));
+
+        // Build Keplerian orbital ellipses + Emerald Kopparapu Habitable Zone rings + 3D velocity arrows!
+        let mut line_verts: Vec<LineVertex> = Vec::with_capacity(8_192);
+        let au_to_virt = |pt_au: [f64; 3]| -> Vec3 {
+            Vec3::new(
+                (pt_au[0] - cam_pos_au.x) as f32 * unit_scale,
+                (pt_au[1] - cam_pos_au.y) as f32 * unit_scale,
+                (pt_au[2] - cam_pos_au.z) as f32 * unit_scale,
+            )
+        };
+
+        // Concentric Kopparapu (2013) Habitable Zone emerald boundary rings
+        for &(hz_r, alpha) in &[
+            (sys.hz_inner_au, 0.55_f32),
+            (0.5 * (sys.hz_inner_au + sys.hz_outer_au), 0.28_f32),
+            (sys.hz_outer_au, 0.55_f32),
+        ] {
+            if hz_r > 1e-4 && hz_r < max_orbit_au * 3.0 {
+                let segs = 96usize;
+                for s in 0..segs {
+                    let a0 = (s as f64 / segs as f64) * std::f64::consts::TAU;
+                    let a1 = ((s + 1) as f64 / segs as f64) * std::f64::consts::TAU;
+                    let p0 = au_to_virt([hz_r * a0.cos(), hz_r * a0.sin(), 0.0]);
+                    let p1 = au_to_virt([hz_r * a1.cos(), hz_r * a1.sin(), 0.0]);
+                    if line_verts.len() + 2 <= self.line_capacity {
+                        let col = [0.35, 0.90, 0.45, alpha];
+                        line_verts.push(LineVertex { position: p0.to_array(), color: col });
+                        line_verts.push(LineVertex { position: p1.to_array(), color: col });
+                    }
+                }
+            }
+        }
+
+        // Planet Keplerian orbits + velocity vectors
+        for (idx, p) in sys.planets.iter().enumerate() {
+            let col = if p.in_habitable_zone {
+                [0.50, 0.92, 0.44, 0.72]
+            } else if p.eq_temp_k > 650.0 {
+                [0.98, 0.52, 0.24, 0.58]
+            } else {
+                [0.55, 0.78, 0.98, 0.55]
+            };
+            for seg in p.orbit_points_au.windows(2) {
+                if line_verts.len() + 2 <= self.line_capacity {
+                    line_verts.push(LineVertex { position: au_to_virt(seg[0]).to_array(), color: col });
+                    line_verts.push(LineVertex { position: au_to_virt(seg[1]).to_array(), color: col });
+                }
+            }
+            if scene.show_velocity_vectors {
+                let v = DVec3::from_array(p.vel_m_s);
+                let vdir = v.normalize_or_zero().as_vec3();
+                let pos_v = au_to_virt(p.pos_au);
+                let arrow_len = (max_orbit_au as f32 * unit_scale * 0.14).clamp(40.0, 280.0);
+                let acol = if Some(idx) == sys.focused_planet_idx {
+                    [0.98, 0.80, 0.25, 0.96]
+                } else {
+                    [col[0], col[1], col[2], 0.85]
+                };
+                push_3d_arrow(&mut line_verts, self.line_capacity, pos_v, vdir, arrow_len, acol);
+            }
+        }
+        if !line_verts.is_empty() {
+            queue.write_buffer(&self.line_vb, 0, bytemuck::cast_slice(&line_verts));
+        }
+
+        // Prepare Host Star slot (NAIF_SUN slot) + Exoplanet slots (`10_000 + idx`)
+        self.ensure_body_slot(device, NAIF_SUN);
+        let star_r_au = (sys.st_rad_solar * 695_700_000.0) / AU_METERS;
+        // True physical radius at close zoom; smooth legible visual minimum at wide system overview
+        let star_r_virt = ((star_r_au as f32) * unit_scale).max(cam_dist_au as f32 * unit_scale * 0.045);
+        let star_center = au_to_virt([0.0, 0.0, 0.0]);
+        let star_model = Mat4::from_translation(star_center) * Mat4::from_scale(Vec3::splat(star_r_virt));
+        let star_u = BodyUniforms {
+            model: star_model.to_cols_array_2d(),
+            rot_icrs: Mat4::IDENTITY.to_cols_array_2d(),
+            sun_dir_kind: [0.0, 0.0, 1.0, 3.0],
+            atmo_color_strength: [star_rgb[0], star_rgb[1], star_rgb[2], 0.0],
+            eclipse_moon: [0.0; 4],
+            extra_params: [0.00465, 0.0, 0.0, 1.0],
+            zoom_params: [2.0, 1.0, 0.0, 0.0],
+        };
+        if let Some(slot) = self.body_slots.get(&NAIF_SUN) {
+            queue.write_buffer(&slot.uniform_buf, 0, bytemuck::bytes_of(&star_u));
+        }
+
+        let mut projections = Vec::with_capacity(sys.planets.len() + 1);
+        let mut draw_planets: Vec<(i32, f32)> = Vec::with_capacity(sys.planets.len());
+
+        let vp_w = self.width as f32;
+        let vp_h = self.height as f32;
+        let project_pt = |virt_p: Vec3| -> Option<(f32, f32)> {
+            let clip = view_proj * Vec4::new(virt_p.x, virt_p.y, virt_p.z, 1.0);
+            if clip.w <= 0.0 {
+                return None;
+            }
+            let ndc = clip.truncate() / clip.w;
+            if ndc.x.abs() > 1.05 || ndc.y.abs() > 1.05 {
+                return None;
+            }
+            Some((
+                (ndc.x * 0.5 + 0.5) * vp_w,
+                (0.5 - ndc.y * 0.5) * vp_h,
+            ))
+        };
+
+        if let Some((sx, sy)) = project_pt(star_center) {
+            projections.push(ScreenProjection {
+                naif_id: -300,
+                name: format!("★ {} ({}, {:.0} K · {:.1} ly)", sys.hostname, sys.spectral_type, sys.st_teff_k, sys.distance_ly),
+                screen_x: sx,
+                screen_y: sy,
+                distance_m: cam_pos_au.length() * AU_METERS,
+                apparent_radius_px: 2.0,
+                apparent_magnitude: -5.0,
+                accent_rgb: [
+                    (star_rgb[0] * 255.0) as u8,
+                    (star_rgb[1] * 255.0) as u8,
+                    (star_rgb[2] * 255.0) as u8,
+                ],
+            });
+        }
+
+        for (idx, p) in sys.planets.iter().enumerate() {
+            let slot_id = 10_000 + idx as i32;
+            self.ensure_body_slot(device, slot_id);
+            let p_virt = au_to_virt(p.pos_au);
+            let dist_v = p_virt.length().max(1.0);
+            let true_r_au = (p.radius_earth * 6_378_137.0) / AU_METERS;
+            let visual_min = (max_orbit_au as f32 * unit_scale * 0.018) * (p.radius_earth.sqrt() as f32).clamp(0.7, 2.6);
+            let p_r_virt = ((true_r_au as f32) * unit_scale).max(visual_min);
+            let spin_mat = Mat4::from_rotation_z(scene.elapsed_time_s * 0.12 + idx as f32);
+            let model = Mat4::from_translation(p_virt) * spin_mat * Mat4::from_scale(Vec3::splat(p_r_virt));
+            let to_host = (star_center - p_virt).normalize_or_zero();
+            let atmo_col = if p.in_habitable_zone {
+                [0.24, 0.62, 1.0]
+            } else if p.eq_temp_k > 850.0 {
+                [1.0, 0.42, 0.14]
+            } else {
+                [0.58, 0.78, 0.96]
+            };
+            let pu = BodyUniforms {
+                model: model.to_cols_array_2d(),
+                rot_icrs: spin_mat.to_cols_array_2d(),
+                sun_dir_kind: [to_host.x, to_host.y, to_host.z, 5.0],
+                atmo_color_strength: [atmo_col[0], atmo_col[1], atmo_col[2], 0.75],
+                eclipse_moon: [
+                    p.eq_temp_k as f32,
+                    p.radius_earth as f32,
+                    (idx as f32) * 1.7 + 0.5,
+                    if p.in_habitable_zone { 1.0 } else { 0.0 },
+                ],
+                extra_params: [0.00465, 0.0, 0.0, 1.0],
+                zoom_params: [((dist_v - p_r_virt).max(0.0) / p_r_virt.max(1.0)), 1.0, 0.0, 0.0],
+            };
+            if let Some(slot) = self.body_slots.get(&slot_id) {
+                queue.write_buffer(&slot.uniform_buf, 0, bytemuck::bytes_of(&pu));
+                draw_planets.push((slot_id, dist_v));
+            }
+            if let Some((sx, sy)) = project_pt(p_virt) {
+                let too_close = projections
+                    .iter()
+                    .any(|pr| (pr.screen_x - sx).abs() < 220.0 && (pr.screen_y - sy).abs() < 22.0);
+                if !too_close && sx < vp_w - 340.0 {
+                    let sp = SpeedTelemetry::from_m_s(DVec3::from_array(p.vel_m_s).length());
+                    let hz_tag = if p.in_habitable_zone { " [HZ]" } else { "" };
+                    projections.push(ScreenProjection {
+                        naif_id: -301 - idx as i32,
+                        name: format!(
+                            "{}{} · {:.2} R⊕ · {}",
+                            p.name,
+                            hz_tag,
+                            p.radius_earth,
+                            sp.format_dual_kmh_mph()
+                        ),
+                        screen_x: sx,
+                        screen_y: sy,
+                        distance_m: p.semi_major_axis_au * AU_METERS,
+                        apparent_radius_px: 3.0,
+                        apparent_magnitude: 0.0,
+                        accent_rgb: if p.in_habitable_zone {
+                            [127, 217, 107]
+                        } else if p.eq_temp_k > 650.0 {
+                            [251, 146, 60]
+                        } else {
+                            [125, 211, 252]
+                        },
+                    });
+                }
+            }
+        }
+        draw_planets.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        let mut draw_calls = 0usize;
+        let mut stars_drawn = 0usize;
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("brahmand_exoplanet_system_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            // 1. Milky Way Sky + Gaia DR3 Starfield
+            pass.set_pipeline(&self.sky_pipeline);
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+            draw_calls += 1;
+
+            let capped_stars = self.star_count.min(budget.max_stars as u32);
+            if capped_stars > 0
+                && let Some(vb) = &self.star_vb
+            {
+                pass.set_pipeline(&self.star_pipeline);
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.draw(0..6, 0..capped_stars);
+                stars_drawn = capped_stars as usize;
+                draw_calls += 1;
+            }
+
+            // 2. Keplerian Orbits + Emerald Habitable Zone + 3D Velocity Vectors
+            if !line_verts.is_empty() {
+                pass.set_pipeline(&self.line_pipeline);
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.line_vb.slice(..));
+                pass.draw(0..(line_verts.len() as u32), 0..1);
+                draw_calls += 1;
+            }
+
+            // 3. Host Star + All Confirmed Planets
+            pass.set_pipeline(&self.planet_pipeline);
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.sphere_vb.slice(..));
+            pass.set_index_buffer(self.sphere_ib.slice(..), wgpu::IndexFormat::Uint32);
+            if let Some(slot) = self.body_slots.get(&NAIF_SUN) {
+                pass.set_bind_group(1, &slot.bind_group, &[]);
+                pass.draw_indexed(0..self.sphere_index_count, 0, 0..1);
+                draw_calls += 1;
+            }
+            for &(pid, _) in &draw_planets {
+                if let Some(slot) = self.body_slots.get(&pid) {
+                    pass.set_bind_group(1, &slot.bind_group, &[]);
+                    pass.draw_indexed(0..self.sphere_index_count, 0, 0..1);
+                    draw_calls += 1;
+                }
+            }
+
+            // 4. Host Star Volumetric Corona
+            if let Some(sun_slot) = self.body_slots.get(&NAIF_SUN) {
+                pass.set_pipeline(&self.corona_pipeline);
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_bind_group(1, &sun_slot.bind_group, &[]);
+                pass.draw(0..6, 0..1);
+                draw_calls += 1;
+            }
+        }
+
+        RenderStats {
+            bodies_drawn: draw_planets.len() + 1,
+            orbit_vertices: line_verts.len(),
+            stars_drawn,
+            asteroids_drawn: 0,
+            cosmic_points_drawn: 0,
+            real_textures_loaded: self.textures.loaded_real_count,
+            draw_calls_total: draw_calls,
+            active_quadtree_patches: 0,
+            deepest_quadtree_zoom: 0,
+            tile_atlas_used_slots: self.tile_atlas.used_slots(),
+            projections,
         }
     }
 
@@ -1446,15 +2586,46 @@ impl BrahmandRenderer {
     }
 }
 
-/// Depth-preserving logarithmic camera-relative compression for distant AU-scale bodies:
-/// Preserves **100% EXACT 1:1 physical angular diameter** (`R_virt / d_virt == R_real / d_real`)
-/// AND exact depth ordering from `100 km` LEO to `45 AU` without `f32` overflow or Z-fighting!
+/// Append a crisp 3D shaft + 4-fin arrowhead vector into `line_verts` for velocity visualization.
+fn push_3d_arrow(
+    out: &mut Vec<LineVertex>,
+    capacity: usize,
+    origin: Vec3,
+    dir: Vec3,
+    length: f32,
+    color: [f32; 4],
+) {
+    if out.len() + 10 > capacity || length <= 1e-4 {
+        return;
+    }
+    let d = dir.normalize_or_zero();
+    if d.length_squared() < 0.5 {
+        return;
+    }
+    let tip = origin + d * length;
+    out.push(LineVertex { position: origin.to_array(), color });
+    out.push(LineVertex { position: tip.to_array(), color });
+
+    let up_ref = if d.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+    let u = d.cross(up_ref).normalize_or_zero();
+    let v = d.cross(u).normalize_or_zero();
+    let head_back = tip - d * (length * 0.18);
+    let head_w = length * 0.065;
+    for fin in [u, -u, v, -v] {
+        let p = head_back + fin * head_w;
+        out.push(LineVertex { position: tip.to_array(), color });
+        out.push(LineVertex { position: p.to_array(), color });
+    }
+}
+
+/// Depth-preserving logarithmic camera-relative compression (`1 m -> 120 AU`) preserving exact
+/// 1:1 physical angular diameter AND exact Reverse-Z depth ordering with zero float32 jitter!
 fn to_virtual_camera_relative(rel_m: DVec3) -> (Vec3, f64) {
     let d = rel_m.length();
     if d <= 1.0 {
         return (Vec3::ZERO, 1.0 / 1_000.0);
     }
-    const LINEAR_MAX_M: f64 = 50_000_000.0; // 50,000 km linear 1:1 km scale
+    const LINEAR_MAX_M: f64 = 50_000_000.0;
     let d_virt = if d <= LINEAR_MAX_M {
         d / 1_000.0
     } else {
@@ -1481,7 +2652,6 @@ fn find_body_ssb(bodies: &[BodyRenderSnapshot], naif_id: i32) -> Option<DVec3> {
 }
 
 fn transpose_mat4(m: &[[f64; 3]; 3]) -> Mat4 {
-    // Transpose of ICRF->BodyFixed gives BodyFixed->ICRF; columns are body +X, +Y, +Z in ICRS!
     Mat4::from_cols(
         Vec4::new(m[0][0] as f32, m[0][1] as f32, m[0][2] as f32, 0.0),
         Vec4::new(m[1][0] as f32, m[1][1] as f32, m[1][2] as f32, 0.0),
@@ -1498,7 +2668,6 @@ fn mat3_dvec_rowmajor(m: &[[f64; 3]; 3], v: DVec3) -> DVec3 {
     )
 }
 
-/// Physical atmospheric Rayleigh scatter colors & shader classification per Solar System body.
 fn body_optical_profile(naif_id: i32) -> (f32, [f32; 3], f32) {
     match naif_id {
         NAIF_SUN => (3.0, [1.0, 0.82, 0.45], 0.0),
@@ -1509,7 +2678,7 @@ fn body_optical_profile(naif_id: i32) -> (f32, [f32; 3], f32) {
         NAIF_SATURN_BARYCENTER => (4.0, [0.90, 0.82, 0.62], 0.28),
         NAIF_URANUS_BARYCENTER => (2.0, [0.52, 0.86, 0.92], 0.45),
         NAIF_NEPTUNE_BARYCENTER => (2.0, [0.24, 0.48, 0.98], 0.52),
-        _ => (0.0, [0.0, 0.0, 0.0], 0.0), // Airless Mercury, Moon, Pluto
+        _ => (0.0, [0.0, 0.0, 0.0], 0.0),
     }
 }
 
@@ -1518,7 +2687,7 @@ fn body_hud_rgb(naif_id: i32) -> [u8; 3] {
         NAIF_SUN => [255, 224, 140],
         NAIF_MERCURY_BARYCENTER => [186, 194, 204],
         NAIF_VENUS_BARYCENTER => [236, 206, 148],
-        NAIF_EARTH => [127, 217, 107], // Luminous Sage highlight
+        NAIF_EARTH => [127, 217, 107],
         NAIF_MOON => [206, 212, 220],
         NAIF_MARS_BARYCENTER => [232, 128, 92],
         NAIF_JUPITER_BARYCENTER => [226, 190, 146],

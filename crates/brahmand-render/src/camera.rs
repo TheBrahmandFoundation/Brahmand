@@ -99,16 +99,16 @@ impl UniverseCamera {
         sun_ssb_m: DVec3,
     ) {
         let dist = if naif_id == 10 {
-            // Sun: ~8 solar radii (5.6 million km) shows solar corona + inner planets in background
-            (body_radius_m * 7.5).max(5_200_000_000.0)
+            // Sun: ~3.2 solar radii frames boiling granulation, live NOAA dark sunspots & 3D coronal arches dramatically!
+            (body_radius_m * 3.2).max(2_200_000_000.0)
         } else if naif_id == 6 {
-            // Saturn: ~7.4 equatorial radii frames the full 280,000 km Cassini ring span dramatically!
-            (body_radius_m * 7.4).max(440_000_000.0)
+            // Saturn: ~6.2 equatorial radii frames the full 280,000 km Cassini ring span & banded cloud tops!
+            (body_radius_m * 6.2).max(370_000_000.0)
         } else {
-            (body_radius_m * 3.8).max(4_500_000.0)
+            (body_radius_m * 3.4).max(4_000_000.0)
         };
         let yaw = if (sun_ssb_m - target_ssb_m).length_squared() > 1.0 {
-            Self::ecliptic_yaw_for_sunlit_phase(target_ssb_m, sun_ssb_m, 0.82)
+            Self::ecliptic_yaw_for_sunlit_phase(target_ssb_m, sun_ssb_m, 0.78)
         } else {
             0.65
         };
@@ -117,7 +117,41 @@ impl UniverseCamera {
             target_naif_id: naif_id,
             distance_m: dist,
             yaw_rad: yaw,
-            pitch_rad: 0.28,
+            pitch_rad: 0.24,
+        };
+    }
+
+    /// Focus directly onto a live NOAA SWPC solar active region `(lat_deg, lon_deg)` on the Sun!
+    pub fn focus_solar_active_region(
+        &mut self,
+        lat_deg: f64,
+        lon_deg: f64,
+        sun_icrf_to_bf: [[f64; 3]; 3],
+        sun_radius_m: f64,
+        distance_radii: f64,
+    ) {
+        let lat = lat_deg.to_radians();
+        let lon = lon_deg.to_radians();
+        let (sl, cl) = lat.sin_cos();
+        let (so, co) = lon.sin_cos();
+        let spot_bf = DVec3::new(cl * co, cl * so, sl);
+        let spot_icrs = mat3_dvec(transpose3(sun_icrf_to_bf), spot_bf).normalize();
+
+        let eps = 23.439_291_1_f64.to_radians();
+        let ecl_up = DVec3::new(0.0, -eps.sin(), eps.cos()).normalize();
+        let ecl_x = DVec3::X;
+        let ecl_y = ecl_up.cross(ecl_x).normalize();
+
+        let pitch_rad = spot_icrs.dot(ecl_up).clamp(-1.35, 1.35).asin();
+        let yaw_rad = spot_icrs.dot(ecl_y).atan2(spot_icrs.dot(ecl_x));
+        let dist = (sun_radius_m * distance_radii.clamp(1.6, 12.0)).max(sun_radius_m * 1.6);
+
+        self.desired_distance_m = dist;
+        self.mode = CameraMode::TargetOrbit {
+            target_naif_id: 10,
+            distance_m: dist,
+            yaw_rad,
+            pitch_rad,
         };
     }
 
@@ -147,7 +181,8 @@ impl UniverseCamera {
 
         let pitch_rad = obs_icrs.dot(ecl_up).clamp(-0.995, 0.995).asin();
         let yaw_rad = obs_icrs.dot(ecl_y).atan2(obs_icrs.dot(ecl_x));
-        let dist = distance_m.max(9_500_000.0);
+        // Allow deep Google-Earth zoom down to surface altitude (~10 m) as well as orbital overview!
+        let dist = distance_m.max(6_378_147.0);
 
         self.desired_distance_m = dist;
         self.mode = CameraMode::TargetOrbit {
@@ -210,28 +245,80 @@ impl UniverseCamera {
         };
     }
 
-    /// Apply smooth mouse orbit/look drag deltas in pixels.
+    /// Apply smooth mouse orbit/look drag deltas in pixels with altitude-adaptive Google-Earth scaling.
     pub fn apply_drag(&mut self, dx: f64, dy: f64) {
-        let sens = 0.0045;
+        self.apply_drag_with_body_radius(dx, dy, 6_378_137.0);
+    }
+
+    /// Apply smooth altitude-adaptive mouse drag: as camera dives from space down to 50 m above
+    /// ground, angular pan speed automatically scales by `altitude / R_body` like Google Earth!
+    pub fn apply_drag_with_body_radius(&mut self, dx: f64, dy: f64, body_radius_m: f64) {
+        let base_sens = 0.0045;
         match &mut self.mode {
-            CameraMode::TargetOrbit { yaw_rad, pitch_rad, .. } => {
+            CameraMode::TargetOrbit {
+                distance_m,
+                yaw_rad,
+                pitch_rad,
+                ..
+            } => {
+                let alt_ratio = ((*distance_m - body_radius_m).max(5.0) / body_radius_m.max(1_000.0))
+                    .clamp(0.000_02, 1.0);
+                let sens = base_sens * alt_ratio.powf(0.85);
                 *yaw_rad -= dx * sens;
-                *pitch_rad = (*pitch_rad + dy * sens).clamp(-1.48, 1.48);
+                *pitch_rad = (*pitch_rad + dy * sens).clamp(-1.54, 1.54);
             }
-            CameraMode::LiveEarthSky { azimuth_rad, altitude_rad, .. } => {
-                *azimuth_rad = (*azimuth_rad - dx * sens).rem_euclid(std::f64::consts::TAU);
-                *altitude_rad = (*altitude_rad + dy * sens).clamp(-0.15, 1.54);
+            CameraMode::LiveEarthSky {
+                azimuth_rad,
+                altitude_rad,
+                ..
+            } => {
+                *azimuth_rad = (*azimuth_rad - dx * base_sens).rem_euclid(std::f64::consts::TAU);
+                *altitude_rad = (*altitude_rad + dy * base_sens).clamp(-0.15, 1.54);
             }
         }
     }
 
-    /// Apply true logarithmic zoom (handles `45 AU -> 1.15 * R_body` effortlessly!).
-    pub fn apply_zoom(&mut self, scroll_delta: f64, min_body_radius_m: f64) {
+    /// Apply 6-DOF keyboard free-flight (`WASD` + `Q/E`) smoothly scaled to current altitude.
+    pub fn apply_free_flight(
+        &mut self,
+        forward_step: f64,
+        strafe_right: f64,
+        ascend_step: f64,
+        body_radius_m: f64,
+    ) {
+        if let CameraMode::TargetOrbit {
+            distance_m,
+            yaw_rad,
+            pitch_rad,
+            ..
+        } = &mut self.mode
+        {
+            let r = body_radius_m.max(1_000.0);
+            let alt = (*distance_m - r).max(5.0);
+            let alt_ratio = (alt / r).clamp(0.000_02, 1.0);
+            if forward_step.abs() > 1e-6 {
+                let new_alt = (alt * (-forward_step * 0.22).exp()).clamp(5.0, 120.0 * AU_METERS);
+                self.desired_distance_m = (r + new_alt).clamp(r + 5.0, 120.0 * AU_METERS);
+            }
+            let ang_step = 0.045 * alt_ratio.powf(0.85);
+            *yaw_rad += strafe_right * ang_step;
+            *pitch_rad = (*pitch_rad + ascend_step * ang_step).clamp(-1.54, 1.54);
+        }
+    }
+
+    /// Apply true infinite logarithmic zoom (`120 AU` <-> `5 m` above any planetary surface!).
+    /// Zooming smoothly operates on **altitude above surface** (`distance - R_body`) so diving from
+    /// `20,000 km -> 500 km -> 10 km -> 50 m` feels effortless and Google-Earth smooth!
+    pub fn apply_zoom(&mut self, scroll_delta: f64, body_radius_m: f64) {
         if let CameraMode::TargetOrbit { .. } = self.mode {
-            let factor = (-scroll_delta * 0.14).exp();
-            let min_d = (min_body_radius_m * 1.18).max(50_000.0);
-            let max_d = 60.0 * AU_METERS;
-            self.desired_distance_m = (self.desired_distance_m * factor).clamp(min_d, max_d);
+            let r = body_radius_m.max(1_000.0);
+            let cur_alt = (self.desired_distance_m - r).max(5.0);
+            let factor = (-scroll_delta * 0.16).exp();
+            // Minimum surface clearance: 5 meters on rocky worlds, 0.25 R on the Sun
+            let min_alt = if r > 200_000_000.0 { r * 0.45 } else { 5.0 };
+            let max_alt = 120.0 * AU_METERS;
+            let new_alt = (cur_alt * factor).clamp(min_alt, max_alt);
+            self.desired_distance_m = r + new_alt;
         }
     }
 

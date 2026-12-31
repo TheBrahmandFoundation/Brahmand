@@ -4,13 +4,16 @@
 use egui::{Align2, Color32, CornerRadius, FontId, Frame, Margin, Pos2, RichText, Stroke};
 
 use brahmand_kernel::{
-    AU_METERS, BackupDestinationKind, CURATED_WORLD_OBSERVER_PRESETS, EARTH_SIDEREAL_OMEGA_RAD_S,
-    Epoch, ExoplanetRecord, FirstRunStep, GroundedOmniverseBrief, LiveObserverLocation,
-    LiveSkySnapshot, MAJOR_SOLAR_SYSTEM_BODIES, NAIF_EARTH, NAIF_SUN, NeoCloseApproachRecord,
-    RenderFrameSnapshot, SatelliteOmmRecord, SimulationMode, StartupGateState, SubSolarPoint,
-    SurfaceGravityProfile, TwilightPhase,
+    AU_METERS, BackupDestinationKind, BodyMotionTelemetry, CURATED_WORLD_OBSERVER_PRESETS,
+    CosmicMotionTelemetry, EARTH_SIDEREAL_OMEGA_RAD_S, Epoch, ExoplanetFilterPreset,
+    ExoplanetRecord, FirstRunStep, GroundedOmniverseBrief, LiveObserverLocation, LiveSkySnapshot,
+    MAJOR_SOLAR_SYSTEM_BODIES, NAIF_EARTH, NAIF_SUN, NeoCloseApproachRecord, PerformanceTier,
+    RenderFrameSnapshot, SatelliteOmmRecord, SimulationMode, SpeedTelemetry, StartupGateState,
+    SubSolarPoint, SurfaceGravityProfile, TwilightPhase, snodgrass_ulrich_omega_deg_per_day,
 };
-use brahmand_render::{CameraMode, ScreenProjection, UniverseCamera};
+use brahmand_render::{
+    CameraMode, ExoplanetSystemRenderView, ScreenProjection, UniverseCamera,
+};
 
 use crate::labs_hud::{
     CosmicScaleTab, OmniverseLabsData, UniverseOverlay, draw_deep_time_modal,
@@ -105,6 +108,7 @@ pub enum HudCommand {
     SetTimeRateSecondsPerSec(f64),
     ToggleOrbits,
     ToggleAsteroids,
+    ToggleVelocityVectors,
     ToggleTheme,
     ToggleMemKernelInspector,
     RunMemKernelGuardTest,
@@ -113,6 +117,17 @@ pub enum HudCommand {
     JumpDeepTimeYear(f64),
     SelectFemMaterial(usize),
     AskAvaQuery(String),
+    // Overnight Flagship Pillars A–E
+    SetPerformanceTier(PerformanceTier),
+    ToggleAutoGovernor,
+    FocusSolarActiveRegion {
+        region: i32,
+        lat_deg: f64,
+        lon_deg: f64,
+    },
+    FlyToExoplanetSystem(String),
+    FocusExoplanetInSystem(Option<usize>),
+    SetExoFilterPreset(ExoplanetFilterPreset),
     // Wave 33 Visual-First Onboarding, WhatsApp-Style PQC Backup, What's New & Settings
     SetFirstRunStep(FirstRunStep),
     ToggleTermsExpanded,
@@ -155,6 +170,18 @@ pub struct HudState<'a> {
     pub time_rate_s_per_s: f64,
     pub show_orbits: bool,
     pub show_asteroids: bool,
+    pub show_velocity_vectors: bool,
+    pub body_motion: Option<BodyMotionTelemetry>,
+    pub cosmic_motion: CosmicMotionTelemetry,
+    pub performance_tier: PerformanceTier,
+    pub auto_governor: bool,
+    pub cpu_prep_ms: f32,
+    pub draw_calls_total: usize,
+    pub active_quadtree_patches: usize,
+    pub deepest_quadtree_zoom: u8,
+    pub tile_cache_used_mb: f32,
+    pub tile_cache_budget_mb: f32,
+    pub active_exo_view: Option<&'a ExoplanetSystemRenderView>,
     pub loaded_gaia_stars: usize,
     pub loaded_sbdb_asteroids: usize,
     pub fps: f32,
@@ -165,7 +192,7 @@ pub struct HudState<'a> {
     pub show_memkernel_inspector: bool,
     pub active_scale: CosmicScaleTab,
     pub active_overlay: UniverseOverlay,
-    pub labs: &'a OmniverseLabsData,
+    pub labs: &'a mut OmniverseLabsData,
     pub memkernel_brief: Option<&'a GroundedOmniverseBrief>,
     pub memkernel_guard_status: &'a str,
     pub onboarding: &'a mut OnboardingUiState,
@@ -440,12 +467,28 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                     ui.separator();
 
                     let scale_txt = match state.active_scale {
+                        CosmicScaleTab::ExoplanetSystem => {
+                            if let Some(ev) = state.active_exo_view {
+                                format!("{} · {:.1} ly", ev.hostname, ev.distance_ly)
+                            } else {
+                                "Exoplanet System 3D".to_string()
+                            }
+                        }
                         CosmicScaleTab::MilkyWayGalaxy => "10^21 m · Milky Way".to_string(),
                         CosmicScaleTab::ExtragalacticCosmos => "10^26 m · Cosmic Web".to_string(),
                         CosmicScaleTab::SolarSystem => match &state.camera.mode {
                             CameraMode::TargetOrbit { distance_m, .. } => {
+                                let body_r = state
+                                    .selected_radii_km
+                                    .map(|r| r[0] * 1_000.0)
+                                    .unwrap_or(6_378_137.0);
+                                let alt_m = (*distance_m - body_r).max(0.0);
                                 if *distance_m >= 0.05 * AU_METERS {
                                     format!("{:.2} AU", *distance_m / AU_METERS)
+                                } else if alt_m < 10_000.0 {
+                                    format!("Alt {:.0} m (z{})", alt_m, state.deepest_quadtree_zoom)
+                                } else if alt_m < 2_500_000.0 {
+                                    format!("Alt {:.1} km (z{})", alt_m / 1_000.0, state.deepest_quadtree_zoom)
                                 } else {
                                     format!("{:.0} km", *distance_m / 1_000.0)
                                 }
@@ -488,6 +531,15 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                         cmds.push(HudCommand::SetCosmicScale(CosmicScaleTab::SolarSystem));
                         cmds.push(HudCommand::FocusTrueScaleSolarSystem);
                     }
+                    let is_exo_3d = state.active_scale == CosmicScaleTab::ExoplanetSystem;
+                    if ui
+                        .selectable_label(is_exo_3d, pill_text("Exo 3D", is_exo_3d))
+                        .clicked()
+                    {
+                        cmds.push(HudCommand::FlyToExoplanetSystem(
+                            state.labs.active_exo_hostname.clone(),
+                        ));
+                    }
                     let is_gal = state.active_scale == CosmicScaleTab::MilkyWayGalaxy;
                     if ui
                         .selectable_label(is_gal, pill_text("Milky Way", is_gal))
@@ -525,6 +577,15 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                     }
                     if ui
                         .selectable_label(
+                            state.show_velocity_vectors,
+                            pill_text("Vectors", state.show_velocity_vectors),
+                        )
+                        .clicked()
+                    {
+                        cmds.push(HudCommand::ToggleVelocityVectors);
+                    }
+                    if ui
+                        .selectable_label(
                             state.show_asteroids,
                             pill_text("Asteroids", state.show_asteroids),
                         )
@@ -535,7 +596,7 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                     ui.separator();
                     let exo_on = state.active_overlay == UniverseOverlay::ExoplanetLabM2;
                     if ui
-                        .selectable_label(exo_on, pill_text("Exo Lab", exo_on))
+                        .selectable_label(exo_on, pill_text("Exo 6,488", exo_on))
                         .clicked()
                     {
                         cmds.push(HudCommand::SetOverlay(if exo_on {
@@ -601,17 +662,29 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let tier_tag = state.performance_tier.budget().short_label;
+                        if ui
+                            .button(RichText::new(tier_tag).monospace().size(10.0).color(pal.accent))
+                            .clicked()
+                        {
+                            let next = match state.performance_tier {
+                                PerformanceTier::Tier3Cinema => PerformanceTier::Tier2High,
+                                PerformanceTier::Tier2High => PerformanceTier::Tier1Balanced,
+                                PerformanceTier::Tier1Balanced => PerformanceTier::Tier0Legacy,
+                                PerformanceTier::Tier0Legacy => PerformanceTier::Tier3Cinema,
+                            };
+                            cmds.push(HudCommand::SetPerformanceTier(next));
+                        }
                         ui.label(
                             RichText::new(format!(
-                                "{:.0} FPS · {}k Gaia · {}k SBDB · {} Exo · {} Maps",
+                                "{:.0} FPS · {:.1}ms CPU · {} DC · {} Exo",
                                 state.fps.max(60.0),
-                                state.loaded_gaia_stars / 1_000,
-                                state.loaded_sbdb_asteroids / 1_000,
-                                state.labs.confirmed_exoplanets_count,
-                                state.real_textures_loaded
+                                state.cpu_prep_ms,
+                                state.draw_calls_total,
+                                state.labs.confirmed_exoplanets_count
                             ))
                             .monospace()
-                            .size(10.0)
+                            .size(9.8)
                             .color(pal.txt_muted),
                         );
                     });
@@ -730,24 +803,37 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                         }
                     }
 
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!(
+                            "EXOPLANETS ({} / {} SYS)",
+                            state.labs.confirmed_exoplanets_count, state.labs.host_systems_count
+                        ))
+                        .monospace()
+                        .size(10.0)
+                        .color(pal.gold),
+                    );
+                    for &(host, tag) in &[
+                        ("TRAPPIST-1", "TRAPPIST-1 · 7p · 40.5 ly"),
+                        ("Proxima Cen", "Proxima Cen · 4.2 ly"),
+                        ("Kepler-90", "Kepler-90 · 8p"),
+                        ("TOI-700", "TOI-700 · HZ Earths"),
+                    ] {
+                        if ui
+                            .small_button(RichText::new(format!("★ {tag}")).size(10.2).color(pal.txt_primary))
+                            .clicked()
+                        {
+                            cmds.push(HudCommand::FlyToExoplanetSystem(host.to_string()));
+                        }
+                    }
                     if !state.exoplanets.is_empty() {
-                        ui.add_space(6.0);
-                        ui.separator();
-                        ui.label(
-                            RichText::new(format!(
-                                "M2 EXOPLANETS ({} NEAREST)",
-                                state.exoplanets.len()
-                            ))
-                            .monospace()
-                            .size(10.0)
-                            .color(pal.gold),
-                        );
-                        for ex in state.exoplanets.iter().take(3) {
+                        for ex in state.exoplanets.iter().take(2) {
                             let ly = ex.sy_dist.unwrap_or(0.0) * 3.26156;
                             ui.label(
                                 RichText::new(format!("• {} ({:.1} ly)", ex.pl_name, ly))
                                     .monospace()
-                                    .size(10.0)
+                                    .size(9.8)
                                     .color(pal.txt_muted),
                             );
                         }
@@ -762,6 +848,7 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
         .show(ctx, |ui| {
             glass_frame().show(ui, |ui| {
                 ui.set_width(296.0);
+                ui.set_max_width(296.0);
                 ui.set_max_height(screen_rect.height() - 168.0);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     // 4a. Live Observer Location & Real-Time Local Day/Night Telemetry Card
@@ -931,7 +1018,130 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
 
                     ui.add_space(7.0);
 
-                if let Some(sky) = state.live_sky {
+                if state.active_scale == CosmicScaleTab::ExoplanetSystem
+                    && let Some(ev) = state.active_exo_view
+                {
+                    // Pillar D: Live 3D Multi-Planet Exoplanet System Telemetry & Planet Switcher!
+                    ui.label(
+                        RichText::new("LIVE 3D EXOPLANET SYSTEM · NASA PSCOMPPARS")
+                            .monospace()
+                            .size(9.8)
+                            .color(pal.gold),
+                    );
+                    ui.label(
+                        RichText::new(format!("★ {} ({})", ev.hostname, ev.spectral_type))
+                            .strong()
+                            .size(15.5)
+                            .color(pal.txt_primary),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "Dist : {:.2} ly · T_eff {:.0} K\nStar : {:.3} R☉ · {:.3} M☉\nHZ   : [{:.4} .. {:.4} AU]",
+                            ev.distance_ly,
+                            ev.st_teff_k,
+                            ev.st_rad_solar,
+                            ev.st_mass_solar,
+                            ev.hz_inner_au,
+                            ev.hz_outer_au
+                        ))
+                        .monospace()
+                        .size(10.0)
+                        .color(pal.txt_muted),
+                    );
+                    ui.add_space(4.0);
+                    if ui
+                        .small_button(RichText::new("Overview Full System").size(10.0).color(pal.accent))
+                        .clicked()
+                    {
+                        cmds.push(HudCommand::FocusExoplanetInSystem(None));
+                    }
+                    ui.add_space(4.0);
+                    for (idx, pl) in ev.planets.iter().enumerate() {
+                        let v_mag = (pl.vel_m_s[0].powi(2)
+                            + pl.vel_m_s[1].powi(2)
+                            + pl.vel_m_s[2].powi(2))
+                        .sqrt();
+                        let sp = SpeedTelemetry::from_m_s(v_mag);
+                        let sel = ev.focused_planet_idx == Some(idx);
+                        let hz = if pl.in_habitable_zone { " [HZ]" } else { "" };
+                        let row_txt = format!(
+                            "{}{} · {:.2} R⊕ · {:.0} K\n  {}",
+                            pl.name,
+                            hz,
+                            pl.radius_earth,
+                            pl.eq_temp_k,
+                            sp.format_dual_kmh_mph()
+                        );
+                        if ui
+                            .selectable_label(
+                                sel,
+                                RichText::new(row_txt)
+                                    .monospace()
+                                    .size(9.5)
+                                    .color(if sel { pal.sel_fg } else { pal.txt_primary }),
+                            )
+                            .clicked()
+                        {
+                            cmds.push(HudCommand::FocusExoplanetInSystem(Some(idx)));
+                        }
+                    }
+                } else if state.active_scale == CosmicScaleTab::ExtragalacticCosmos {
+                    ui.label(
+                        RichText::new("EXTRAGALACTIC COSMIC WEB · 10^26 M")
+                            .monospace()
+                            .size(10.0)
+                            .color(pal.accent),
+                    );
+                    ui.label(
+                        RichText::new("Laniakea & Local Universe")
+                            .strong()
+                            .size(15.5)
+                            .color(pal.txt_primary),
+                    );
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Cosmicflows-4 : {} galaxies\nOpenNGC Gal.  : {} local catalog\nPlanck ΛCDM   : H₀ = 67.4 km/s/Mpc\nUniverse Age  : {:.2} Gyr\nMax Shell     : {:.0} Mpc · D_C(z=1) {:.0} Mpc",
+                            state.labs.cosmicflows_count,
+                            state.labs.openngc_count,
+                            state.labs.universe_age_gyr,
+                            state.labs.max_distance_mpc,
+                            state.labs.z1_comoving_mpc
+                        ))
+                        .monospace()
+                        .size(9.8)
+                        .color(pal.txt_primary),
+                    );
+                } else if state.active_scale == CosmicScaleTab::MilkyWayGalaxy {
+                    ui.label(
+                        RichText::new("MILKY WAY GALAXY · 10^21 M")
+                            .monospace()
+                            .size(10.0)
+                            .color(pal.accent),
+                    );
+                    ui.label(
+                        RichText::new("Reid (2019) BeSSeL 4-Arm Spiral")
+                            .strong()
+                            .size(15.0)
+                            .color(pal.txt_primary),
+                    );
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Sun R₀ / v_c  : 8.18 kpc · {:.1} km/s\nExoplanet Sys : {} hosts ({} planets)\nOpenNGC DSOs  : {} ({} neb · {} cl)\nGaia Nearby   : {} stars (<=100 pc)",
+                            state.labs.mw_vc_sun_km_s,
+                            state.labs.host_systems_count,
+                            state.labs.confirmed_exoplanets_count,
+                            state.labs.openngc_count,
+                            state.labs.nebula_count,
+                            state.labs.cluster_count,
+                            state.labs.gaia_nearby_count
+                        ))
+                        .monospace()
+                        .size(9.8)
+                        .color(pal.txt_primary),
+                    );
+                } else if let Some(sky) = state.live_sky {
                     ui.label(
                         RichText::new("1:1 LIVE EARTH SKY · TOPOCENTRIC")
                             .monospace()
@@ -1007,22 +1217,114 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new(format!(
-                            "Heliocentric r : {:.6} AU\nOrbital Speed  : {:.4} km/s",
+                            "Heliocentric r : {:.6} AU\nOrbital Speed  : {:.3} km/s",
                             r_sun / AU_METERS,
                             v_km_s
                         ))
                         .monospace()
-                        .size(11.0)
+                        .size(10.5)
                         .color(pal.txt_primary),
                     );
+                    // Pillar C: Dual-Unit `km/h` + `mph` Motion Strip (Orbit + Axial Spin + Latitude Spin!)
+                    if let Some(bm) = &state.body_motion {
+                        Frame::new()
+                            .fill(pal.card_bg)
+                            .stroke(Stroke::new(1.0, pal.border_accent))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::same(7))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "MOTION TELEMETRY (KM/H & MPH · vs {})",
+                                        bm.parent_name
+                                    ))
+                                    .monospace()
+                                    .size(9.0)
+                                    .color(pal.accent),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Orbit : {}\nSpinEq: {}\nLat {:.0}°: {}\nPeriod: {:.2} h · Tilt {:.2}° · {}",
+                                        bm.orbital_speed.format_dual_kmh_mph(),
+                                        bm.equatorial_spin_speed.format_dual_kmh_mph(),
+                                        bm.observer_latitude_deg,
+                                        bm.observer_latitude_spin_speed.format_dual_kmh_mph(),
+                                        bm.sidereal_period_hours,
+                                        bm.obliquity_deg,
+                                        bm.spin_sense.label()
+                                    ))
+                                    .monospace()
+                                    .size(9.4)
+                                    .color(pal.txt_primary),
+                                );
+                            });
+                    }
+                    // Pillar B: Live NOAA SWPC Solar Active Regions & Sunspots Inspector when Sun is selected!
+                    if b.naif_id == NAIF_SUN && !state.labs.noaa_active_regions.is_empty() {
+                        ui.add_space(5.0);
+                        Frame::new()
+                            .fill(pal.card_bg)
+                            .stroke(Stroke::new(1.0, pal.gold))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::same(7))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "NOAA SWPC SUNSPOTS ({} · {} ARs)",
+                                        state.labs.noaa_observed_date,
+                                        state.labs.noaa_active_regions.len()
+                                    ))
+                                    .monospace()
+                                    .size(9.2)
+                                    .color(pal.gold),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Diff Rot: {:.2}°/d eq · {:.2}°/d 60° (Snodgrass-Ulrich)",
+                                        snodgrass_ulrich_omega_deg_per_day(0.0),
+                                        snodgrass_ulrich_omega_deg_per_day(60.0)
+                                    ))
+                                    .monospace()
+                                    .size(9.0)
+                                    .color(pal.txt_muted),
+                                );
+                                for reg in state.labs.noaa_active_regions.iter().take(5) {
+                                    let ns = if reg.latitude_deg >= 0.0 { 'N' } else { 'S' };
+                                    let ew = if reg.longitude_deg >= 0.0 { 'E' } else { 'W' };
+                                    let lbl = format!(
+                                        "AR {} {:02.0}{}{:02.0}{} · {:.0}MSH · {}sp · {} · C{}%/M{}%",
+                                        reg.region,
+                                        reg.latitude_deg.abs(),
+                                        ns,
+                                        reg.longitude_deg.abs(),
+                                        ew,
+                                        reg.area_msh,
+                                        reg.number_spots,
+                                        reg.mag_class,
+                                        reg.c_flare_pct,
+                                        reg.m_flare_pct
+                                    );
+                                    if ui
+                                        .small_button(RichText::new(lbl).monospace().size(9.0).color(pal.txt_primary))
+                                        .clicked()
+                                    {
+                                        cmds.push(HudCommand::FocusSolarActiveRegion {
+                                            region: reg.region,
+                                            lat_deg: reg.latitude_deg,
+                                            lon_deg: reg.longitude_deg,
+                                        });
+                                    }
+                                }
+                            });
+                    }
                     if b.naif_id == NAIF_EARTH {
                         ui.label(
                             RichText::new(format!(
-                                "Sidereal ω     : {:.7e} rad/s\nSidereal Day   : 23h 56m 04.09s",
+                                "Sidereal ω     : {:.7e} rad/s · 23h 56m 04.09s",
                                 EARTH_SIDEREAL_OMEGA_RAD_S
                             ))
                             .monospace()
-                            .size(10.5)
+                            .size(9.6)
                             .color(pal.txt_muted),
                         );
                     }
@@ -1064,7 +1366,120 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                     }
                 }
 
-                ui.add_space(8.0);
+                ui.add_space(6.0);
+                // Pillar C: Galactic & Extragalactic Cosmic Motion Compass (`km/h` + `mph`!)
+                Frame::new()
+                    .fill(pal.card_bg)
+                    .stroke(Stroke::new(1.0, pal.border_subtle))
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        let cm = &state.cosmic_motion;
+                        ui.label(
+                            RichText::new("COSMIC MOTION COMPASS (KM/H & MPH)")
+                                .monospace()
+                                .size(9.2)
+                                .color(pal.ring_t),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "Galactic Orbit: {} (Cygnus)\nSolar LSR Apex: {} (Vega)\nMW -> M31     : {}\nMW CMB Dipole : {} (Shapley)",
+                                cm.solar_system_galactic_orbit.format_dual_kmh_mph(),
+                                cm.solar_apex_lsr.format_dual_kmh_mph(),
+                                cm.milky_way_m31_approach.format_dual_kmh_mph(),
+                                cm.milky_way_cmb_dipole.format_dual_kmh_mph()
+                            ))
+                            .monospace()
+                            .size(9.0)
+                            .color(pal.txt_muted),
+                        );
+                    });
+
+                ui.add_space(5.0);
+                // Pillar E: Old-Device Adaptive Performance Tier (`T0 Legacy` .. `T3 Cinema`) & CDLOD Cache
+                Frame::new()
+                    .fill(pal.card_bg)
+                    .stroke(Stroke::new(1.0, pal.border_subtle))
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("EFFICIENCY & CDLOD TIER")
+                                    .monospace()
+                                    .size(9.2)
+                                    .color(pal.accent),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let auto_lbl = if state.auto_governor { "Auto: ON" } else { "Auto: OFF" };
+                                if ui
+                                    .small_button(RichText::new(auto_lbl).monospace().size(8.8).color(pal.gold))
+                                    .clicked()
+                                {
+                                    cmds.push(HudCommand::ToggleAutoGovernor);
+                                }
+                            });
+                        });
+                        ui.horizontal(|ui| {
+                            for tier in PerformanceTier::ALL {
+                                let act = state.performance_tier == tier;
+                                let lbl = match tier {
+                                    PerformanceTier::Tier0Legacy => "T0",
+                                    PerformanceTier::Tier1Balanced => "T1",
+                                    PerformanceTier::Tier2High => "T2",
+                                    PerformanceTier::Tier3Cinema => "T3",
+                                };
+                                if ui
+                                    .selectable_label(
+                                        act,
+                                        RichText::new(lbl)
+                                            .monospace()
+                                            .size(9.5)
+                                            .color(if act { pal.sel_fg } else { pal.txt_primary }),
+                                    )
+                                    .clicked()
+                                {
+                                    cmds.push(HudCommand::SetPerformanceTier(tier));
+                                }
+                            }
+                            ui.label(
+                                RichText::new(format!(
+                                    "z{} · {}p · {:.1}/{:.0}MB",
+                                    state.deepest_quadtree_zoom,
+                                    state.active_quadtree_patches,
+                                    state.tile_cache_used_mb,
+                                    state.tile_cache_budget_mb
+                                ))
+                                .monospace()
+                                .size(9.0)
+                                .color(pal.txt_muted),
+                            );
+                        });
+                        ui.label(
+                            RichText::new(format!(
+                                "{} Gaia · {} SBDB · {} real maps",
+                                state.loaded_gaia_stars,
+                                state.loaded_sbdb_asteroids,
+                                state.real_textures_loaded
+                            ))
+                            .monospace()
+                            .size(8.6)
+                            .color(pal.txt_muted),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "OpenNGC {} neb/{} cl · t₀ {:.2} Gyr",
+                                state.labs.nebula_count,
+                                state.labs.cluster_count,
+                                state.labs.universe_age_gyr
+                            ))
+                            .monospace()
+                            .size(8.6)
+                            .color(pal.txt_muted),
+                        );
+                    });
+
+                ui.add_space(6.0);
                 ui.separator();
                 Frame::new()
                     .fill(pal.card_bg)

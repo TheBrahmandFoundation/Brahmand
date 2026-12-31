@@ -69,6 +69,10 @@
     "nasa-exoplanets-nearest200.json": {
       "sha256": "2883ccf99dab2fc5e032625087dd5e07b6e54d9c0376b275a2277b884cccab41",
       "bytes": 51435
+    },
+    "noaa-swpc-solar-regions.json": {
+      "sha256": "951fa1c906cc023f4891c5670fa0ffd97e3c253f66576f99f7bb60cac45da191",
+      "bytes": 97851
     }
   }
 }

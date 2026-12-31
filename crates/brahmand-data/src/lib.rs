@@ -22,16 +22,20 @@ pub use catalogs::{
     sbdb_asteroid_heliocentric_icrs_au, verify_deep_catalogs_manifest,
 };
 pub use deep_universe::{
-    ConfirmedExoplanet, DeepSkyKind, EarthPlace, ExtragalacticObject, M2M5CatalogManifest,
+    ConfirmedExoplanet, DeepSkyKind, EarthPlace, ExoplanetFilterPreset, ExoplanetHostSystem,
+    ExoplanetSystemCatalog, ExtragalacticObject, LY_PER_PARSEC, M2M5CatalogManifest,
     M2M5VerificationReport, MEGAPARSEC_METERS, OpenNgcObject, TessToiCandidate,
-    TransitLightcurvePoint, load_cosmicflows_csv, load_nasa_exoplanets_full,
-    load_natural_earth_coastlines, load_natural_earth_places, load_openngc_csv,
-    load_real_transit_lightcurve_csv, load_tess_toi_catalog, parse_dec_deg, parse_ra_deg,
-    verify_m2_m5_catalogs_manifest,
+    TransitLightcurvePoint, blackbody_rgb_from_teff, exoplanet_kepler_state_at_jd,
+    exoplanet_semi_major_axis_au, exoplanet_vis_viva_speed_m_s, load_cosmicflows_csv,
+    load_nasa_exoplanets_full, load_natural_earth_coastlines, load_natural_earth_places,
+    load_openngc_csv, load_real_transit_lightcurve_csv, load_tess_toi_catalog, parse_dec_deg,
+    parse_ra_deg, verify_m2_m5_catalogs_manifest,
 };
 pub use feeds::{
-    ExoplanetRecord, NeoCloseApproachRecord, SatelliteOmmRecord, parse_celestrak_omm_json,
-    parse_exoplanet_tap_json, parse_jpl_cad_json, read_cached_feed_file,
+    ExoplanetRecord, NeoCloseApproachRecord, NoaaSolarRegionRecord, SatelliteOmmRecord,
+    SolarActiveRegionSnapshot, latest_solar_disk_regions, parse_celestrak_omm_json,
+    parse_exoplanet_tap_json, parse_jpl_cad_json, parse_noaa_solar_regions_json,
+    read_cached_feed_file, snodgrass_ulrich_omega_deg_per_day, verify_textures_and_feeds_manifest,
 };
 pub use manifest::{
     DatasetDomain, DatasetEntry, OfficialDatasetManifest, VerificationReport,

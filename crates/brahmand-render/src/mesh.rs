@@ -157,3 +157,162 @@ pub fn build_saturn_ring_disk(segments: u32, inner_r: f32, outer_r: f32) -> (Vec
 
     (verts, indices)
 }
+
+/// Build a reusable `[0, 1] x [0, 1]` CDLOD spherical terrain patch grid (`grid_n x grid_n` quads)
+/// with downward perimeter skirts (`position.z = 1.0` on outer skirt vertices) so adjacent quadtree
+/// zoom levels stitch seamlessly with ZERO visual cracks!
+pub fn build_cdlod_patch_grid(grid_n: u32) -> (Vec<SphereVertex>, Vec<u32>) {
+    let n = grid_n.clamp(4, 32);
+    let stride = n + 1;
+    let mut verts = Vec::with_capacity(((stride * stride) + stride * 4) as usize);
+    let mut indices = Vec::with_capacity((n * n * 6 + n * 4 * 6) as usize);
+
+    // Core terrain grid (`position = [u, v, 0.0]`, `uv = [u, v]`)
+    for iy in 0..=n {
+        let v = (iy as f32) / (n as f32);
+        for ix in 0..=n {
+            let u = (ix as f32) / (n as f32);
+            verts.push(SphereVertex {
+                position: [u, v, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                uv: [u, v],
+            });
+        }
+    }
+
+    for iy in 0..n {
+        for ix in 0..n {
+            let a = iy * stride + ix;
+            let b = a + 1;
+            let c = (iy + 1) * stride + ix;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+
+    // Add perimeter skirt ring (`position.z = 1.0` signals radial inward drop in vertex shader)
+    let mut add_skirt_edge = |edge_indices: &[u32]| {
+        let base = verts.len() as u32;
+        for &ei in edge_indices {
+            let src = verts[ei as usize];
+            verts.push(SphereVertex {
+                position: [src.position[0], src.position[1], 1.0],
+                normal: src.normal,
+                uv: src.uv,
+            });
+        }
+        for i in 0..(edge_indices.len().saturating_sub(1)) {
+            let a = edge_indices[i];
+            let b = edge_indices[i + 1];
+            let sa = base + (i as u32);
+            let sb = base + (i as u32) + 1;
+            indices.extend_from_slice(&[a, sa, b, b, sa, sb]);
+        }
+    };
+    let top: Vec<u32> = (0..=n).collect();
+    let bottom: Vec<u32> = (0..=n).map(|ix| n * stride + ix).rev().collect();
+    let left: Vec<u32> = (0..=n).map(|iy| iy * stride).rev().collect();
+    let right: Vec<u32> = (0..=n).map(|iy| iy * stride + n).collect();
+    add_skirt_edge(&top);
+    add_skirt_edge(&right);
+    add_skirt_edge(&bottom);
+    add_skirt_edge(&left);
+
+    (verts, indices)
+}
+
+/// Build 3D magnetic dipole solar prominence / coronal loop arches anchored directly at live
+/// NOAA SWPC active sunspot regions (`latitude_deg`, `longitude_deg`, `angular_radius_rad`, `activity`)!
+/// Each arch rises `0.07..0.24 R_sun` above the solar photosphere in body-fixed unit-sphere space.
+pub fn build_solar_prominence_arches(
+    regions: &[(f32, f32, f32, f32)],
+) -> (Vec<SphereVertex>, Vec<u32>) {
+    let mut verts = Vec::new();
+    let mut indices = Vec::new();
+
+    // Generate 2–3 nested magnetic flux-tube loops per active region (plus subtle polar/limb streamers)
+    for (r_idx, &(lat_rad, lon_rad, ang_r, activity)) in regions.iter().enumerate() {
+        let (sl, cl) = lat_rad.sin_cos();
+        let (so, co) = lon_rad.sin_cos();
+        let center = [cl * co, cl * so, sl];
+        // Local East & North tangent unit vectors on unit solar sphere
+        let east = [-so, co, 0.0];
+        let north = [-sl * co, -sl * so, cl];
+
+        let loop_count = if activity > 0.65 { 3 } else { 2 };
+        for l_idx in 0..loop_count {
+            let phase = (r_idx as f32) * 1.13 + (l_idx as f32) * 0.65;
+            let tilt_ang = (l_idx as f32 - 0.5) * 0.55 + 0.22 * phase.sin();
+            let (st, ct) = tilt_ang.sin_cos();
+            let dir = [
+                east[0] * ct + north[0] * st,
+                east[1] * ct + north[1] * st,
+                east[2] * ct + north[2] * st,
+            ];
+            let perp = [
+                center[1] * dir[2] - center[2] * dir[1],
+                center[2] * dir[0] - center[0] * dir[2],
+                center[0] * dir[1] - center[1] * dir[0],
+            ];
+
+            // Magnetic bipolar footpoint half-separation & graceful arching dipole loop apex (in R_sun)
+            let half_span = (ang_r * (2.6 + 0.75 * l_idx as f32)).clamp(0.085, 0.26);
+            let apex_h = (0.048 + activity * 0.082 + (l_idx as f32) * 0.022).clamp(0.045, 0.155);
+            let ribbon_w = (0.011 + activity * 0.010).clamp(0.010, 0.022);
+
+            // Create two crossed longitudinal ribbons so arches are volumetric from EVERY viewing angle!
+            for ribbon_plane in 0..2 {
+                let base_v = verts.len() as u32;
+                let segs = 28u32;
+                for i in 0..=segs {
+                    let t = (i as f32) / (segs as f32);
+                    let s = (t * 2.0 - 1.0) * half_span;
+                    // Magnetic dipole arch profile: `r(t) = 1.0 + apex_h * sin(pi * t)^1.25`
+                    let arch_sin = (t * std::f32::consts::PI).sin().max(0.0);
+                    let r_local = 0.992 + apex_h * arch_sin.powf(1.2);
+                    let p_base = [
+                        center[0] + dir[0] * s,
+                        center[1] + dir[1] * s,
+                        center[2] + dir[2] * s,
+                    ];
+                    let plen = (p_base[0] * p_base[0] + p_base[1] * p_base[1] + p_base[2] * p_base[2])
+                        .sqrt()
+                        .max(1e-6);
+                    let spine = [
+                        (p_base[0] / plen) * r_local,
+                        (p_base[1] / plen) * r_local,
+                        (p_base[2] / plen) * r_local,
+                    ];
+                    // Width axis: plane 0 expands perpendicular to loop; plane 1 expands radially
+                    let w_axis = if ribbon_plane == 0 {
+                        perp
+                    } else {
+                        [p_base[0] / plen, p_base[1] / plen, p_base[2] / plen]
+                    };
+                    let w_cur = ribbon_w * (0.45 + 0.55 * arch_sin);
+                    for side in [-1.0_f32, 1.0_f32] {
+                        verts.push(SphereVertex {
+                            position: [
+                                spine[0] + w_axis[0] * w_cur * side,
+                                spine[1] + w_axis[1] * w_cur * side,
+                                spine[2] + w_axis[2] * w_cur * side,
+                            ],
+                            // Encode `(activity, arch_sin, phase)` in normal for dynamic plasma flow shader!
+                            normal: [activity, arch_sin, phase],
+                            uv: [t, side * 0.5 + 0.5],
+                        });
+                    }
+                }
+                for i in 0..segs {
+                    let a = base_v + i * 2;
+                    let b = a + 1;
+                    let c = a + 2;
+                    let d = a + 3;
+                    indices.extend_from_slice(&[a, b, c, b, d, c]);
+                }
+            }
+        }
+    }
+
+    (verts, indices)
+}

@@ -1529,3 +1529,463 @@ fn m1_cross_platform_live_observer_location_hal() {
         live.source
     );
 }
+
+/// Pillar B Gate — Live NOAA SWPC Solar Active Regions (`noaa-swpc-solar-regions.json`) SHA-256
+/// verification + Snodgrass & Ulrich (1990) Solar Differential Rotation.
+#[test]
+fn m1_solar_noaa_sunspots_and_differential_rotation() {
+    use brahmand_kernel::{
+        latest_solar_disk_regions, parse_noaa_solar_regions_json, read_cached_feed_file,
+        snodgrass_ulrich_omega_deg_per_day, verify_textures_and_feeds_manifest,
+    };
+
+    let data_root = resolve_data_root();
+    let (tex_n, feed_n) =
+        verify_textures_and_feeds_manifest(&data_root).expect("verify textures+feeds SHA-256 manifest");
+    assert!(tex_n >= 14 && feed_n >= 4, "Expected >=14 textures & >=4 feeds, got {tex_n}/{feed_n}");
+
+    let raw = read_cached_feed_file(&data_root.join("feeds/noaa-swpc-solar-regions.json"))
+        .expect("read noaa-swpc-solar-regions.json");
+    let rows = parse_noaa_solar_regions_json(&raw).expect("parse NOAA SWPC JSON");
+    assert_eq!(rows.len(), 170, "Expected 170 NOAA SWPC solar-region rows, got {}", rows.len());
+
+    let (latest_date, disk_regions) = latest_solar_disk_regions(&rows);
+    assert_eq!(latest_date, "2026-12-31");
+    assert_eq!(
+        disk_regions.len(),
+        9,
+        "Expected 9 live active solar regions on 2026-12-31, got {}",
+        disk_regions.len()
+    );
+    for r in &disk_regions {
+        assert!((-90.0..=90.0).contains(&r.latitude_deg));
+        assert!((-180.0..=180.0).contains(&r.longitude_deg));
+        assert!(r.angular_radius_rad() >= 0.014 && r.angular_radius_rad() <= 0.145);
+    }
+
+    // Exact Snodgrass & Ulrich (1990) solar differential rotation: faster at equator than poles!
+    let w_eq = snodgrass_ulrich_omega_deg_per_day(0.0);
+    let w_30 = snodgrass_ulrich_omega_deg_per_day(30.0);
+    let w_60 = snodgrass_ulrich_omega_deg_per_day(60.0);
+    assert!((w_eq - 14.713).abs() < 1e-9);
+    assert!((w_30 - (14.713 - 2.396 * 0.25 - 1.787 * 0.0625)).abs() < 1e-9);
+    assert!(w_eq > w_30 && w_30 > w_60 && w_60 > 10.5);
+    eprintln!(
+        "[PILLAR-B-SUN] Verified {} NOAA rows -> {} live active regions ({latest_date}), max AR {} ({:.0} MSH), Snodgrass-Ulrich eq={w_eq:.3}°/d, 60°={w_60:.3}°/d",
+        rows.len(),
+        disk_regions.len(),
+        disk_regions[0].region,
+        disk_regions[0].area_msh
+    );
+}
+
+/// Pillar C Gate — Real Dual-Unit `km/h` + `mph` Rotational, Orbital, Galactic & CMB Motion Telemetry.
+#[test]
+fn m1_dual_speed_telemetry_kmh_mph_and_cosmic_velocities() {
+    use brahmand_kernel::{
+        SpeedTelemetry, SpinSense, compute_body_motion_telemetry, cosmic_motion_telemetry,
+    };
+
+    // Exact unit identity: 1 km/s = 3,600.0 km/h = 2,236.936292 mph
+    let one_kms = SpeedTelemetry::from_km_s(1.0);
+    assert!((one_kms.km_h - 3_600.0).abs() < 1e-9);
+    assert!((one_kms.mph - 2_236.936_292_054_4).abs() < 1e-6);
+
+    let (_root, _manifest, almanac) = load_locked_manifest_and_almanac();
+    let epoch = Epoch::from_gregorian_utc(2026, 12, 31, 12, 0, 0, 0);
+    let sun_st = almanac
+        .state_icrs_m(NAIF_SUN, NAIF_SSB, epoch, AberrationMode::Geometric)
+        .unwrap();
+    let earth_st = almanac
+        .state_icrs_m(NAIF_EARTH, NAIF_SSB, epoch, AberrationMode::Geometric)
+        .unwrap();
+    let venus_st = almanac
+        .state_icrs_m(NAIF_VENUS_BARYCENTER, NAIF_SSB, epoch, AberrationMode::Geometric)
+        .unwrap();
+
+    // Earth near perihelion (~30.29 km/s -> ~109,000 km/h / ~67,750 mph), equator spin ~1,674.4 km/h / ~1,040.4 mph
+    let earth_m = compute_body_motion_telemetry(
+        almanac.pck(),
+        NAIF_EARTH,
+        "Earth",
+        earth_st.vel_m_s,
+        sun_st.vel_m_s,
+        20.5937,
+    );
+    assert!((105_000.0..=111_000.0).contains(&earth_m.orbital_speed.km_h));
+    assert!((65_000.0..=69_000.0).contains(&earth_m.orbital_speed.mph));
+    assert!((earth_m.equatorial_spin_speed.km_h - 1_674.4).abs() < 1.5);
+    assert!((earth_m.equatorial_spin_speed.mph - 1_040.4).abs() < 1.5);
+    assert!(
+        (earth_m.observer_latitude_spin_speed.km_h
+            - earth_m.equatorial_spin_speed.km_h * 20.5937_f64.to_radians().cos())
+        .abs()
+            < 0.1
+    );
+    assert_eq!(earth_m.spin_sense, SpinSense::Prograde);
+
+    // Venus retrograde axial spin
+    let venus_m = compute_body_motion_telemetry(
+        almanac.pck(),
+        NAIF_VENUS_BARYCENTER,
+        "Venus",
+        venus_st.vel_m_s,
+        sun_st.vel_m_s,
+        0.0,
+    );
+    assert_eq!(venus_m.spin_sense, SpinSense::Retrograde);
+    assert!((124_000.0..=128_000.0).contains(&venus_m.orbital_speed.km_h));
+
+    // Galactic & Extragalactic Cosmic Velocities (exact km/h + mph + unit ICRS directions)
+    let cm = cosmic_motion_telemetry();
+    assert!((cm.solar_system_galactic_orbit.km_h - 828_000.0).abs() < 1.0);
+    assert!((cm.solar_system_galactic_orbit.mph - 514_495.3).abs() < 1.0);
+    assert!((cm.solar_apex_lsr.km_h - 70_200.0).abs() < 1.0);
+    assert!((cm.milky_way_m31_approach.km_h - 400_000.0).abs() < 1.0);
+    assert!((cm.milky_way_cmb_dipole.km_h - 2_160_000.0).abs() < 1.0);
+    assert!((cm.milky_way_cmb_dipole.mph - 1_342_161.8).abs() < 1.0);
+    assert!((vec3_norm(cm.galactic_orbit_dir_icrs) - 1.0).abs() < 1e-12);
+    assert!((vec3_norm(cm.cmb_dipole_dir_icrs) - 1.0).abs() < 1e-12);
+    eprintln!(
+        "[PILLAR-C-SPEED] Earth Orbit={} | Earth Eq Spin={} | Galactic={} | CMB={}",
+        earth_m.orbital_speed.format_dual_kmh_mph(),
+        earth_m.equatorial_spin_speed.format_dual_kmh_mph(),
+        cm.solar_system_galactic_orbit.format_dual_kmh_mph(),
+        cm.milky_way_cmb_dipole.format_dual_kmh_mph()
+    );
+}
+
+/// Pillar D Gate — All 6,488 Confirmed Exoplanets across 4,877 Host Solar Systems + Live 3D Keplerian
+/// Orbits + TRAPPIST-1 Multi-Planet Vis-Viva `km/h`+`mph` Speeds & Filters.
+#[test]
+fn m2_exoplanets_6488_systems_4877_kepler_3d_orbits() {
+    use brahmand_kernel::{
+        ExoplanetFilterPreset, ExoplanetSystemCatalog, SpeedTelemetry, blackbody_rgb_from_teff,
+        exoplanet_kepler_state_at_jd, exoplanet_semi_major_axis_au, exoplanet_vis_viva_speed_m_s,
+    };
+
+    let data_root = resolve_data_root();
+    let planets = load_nasa_exoplanets_full(&data_root.join("catalogs/nasa-exoplanets-full.json"))
+        .expect("load enriched 6,488-planet NASA pscomppars catalog");
+    assert_eq!(planets.len(), 6_488, "Expected 6,488 confirmed exoplanets");
+
+    let catalog = ExoplanetSystemCatalog::from_planets(planets);
+    assert_eq!(catalog.systems.len(), 4_877, "Expected 4,877 host solar systems");
+
+    // Verify TRAPPIST-1 7-planet system + exact vis-viva km/h + mph speeds
+    let trappist = catalog
+        .system_by_name("TRAPPIST-1")
+        .expect("TRAPPIST-1 must be present in 4,877 systems");
+    assert_eq!(trappist.planet_indices.len(), 7);
+    assert!(trappist.has_habitable_zone_planet && trappist.has_earth_sized_planet);
+    assert!((trappist.distance_ly - 40.54).abs() < 1.0);
+    let star_rgb = blackbody_rgb_from_teff(trappist.st_teff_k);
+    assert!(star_rgb[0] > star_rgb[2], "2,566 K M8V red dwarf must be red-dominant");
+
+    let jd_2027 = Epoch::from_gregorian_utc(2027, 1, 1, 0, 0, 0, 0).to_jde_tdb_days();
+    for (k, &pi) in trappist.planet_indices.iter().enumerate() {
+        let p = &catalog.planets[pi];
+        let a = exoplanet_semi_major_axis_au(p).expect("TRAPPIST-1 semi-major axis");
+        let (pos_au, vel_m_s, r_au) = exoplanet_kepler_state_at_jd(p, jd_2027, k);
+        let v_vv = exoplanet_vis_viva_speed_m_s(trappist.st_mass_solar, a, r_au);
+        let v_num = vec3_norm(vel_m_s);
+        assert!(
+            ((v_num - v_vv).abs() / v_vv) < 1e-6,
+            "{}: vis-viva mismatch {v_num:.2} vs {v_vv:.2}",
+            p.pl_name
+        );
+        assert!(vec3_norm(pos_au) > 0.005);
+        let sp = SpeedTelemetry::from_m_s(v_num);
+        assert!(sp.km_h > 50_000.0 && sp.km_h < 400_000.0);
+    }
+
+    // Verify fast explorer filter presets
+    let hz_systems = catalog.filter_systems("", ExoplanetFilterPreset::HabitableZone);
+    let multi_systems = catalog.filter_systems("", ExoplanetFilterPreset::MultiPlanet);
+    let earth_sized = catalog.filter_systems("", ExoplanetFilterPreset::EarthSized);
+    let trappist_q = catalog.filter_systems("trappist", ExoplanetFilterPreset::All);
+    assert!(hz_systems.len() >= 100 && multi_systems.len() >= 900 && earth_sized.len() >= 1_000);
+    assert_eq!(trappist_q.len(), 1);
+    eprintln!(
+        "[PILLAR-D-EXO] Verified {} planets across {} systems | HZ={} | Multi={} | Earth-sized={} | TRAPPIST-1 7 planets Kepler vis-viva PASS",
+        catalog.planets.len(),
+        catalog.systems.len(),
+        hz_systems.len(),
+        multi_systems.len(),
+        earth_sized.len()
+    );
+}
+
+/// Pillar A Gate — Spherical Quadtree CDLOD (`10^26 m -> 1 m` / zoom 18), Terrarium RGB DEM
+/// Elevation Decoder, Strict Scientific Host Allowlist & Bounded Offline LRU Tile Cache.
+#[test]
+fn m5_quadtree_cdlod_terrarium_dem_and_lru_tile_cache() {
+    use std::sync::Arc;
+    use brahmand_kernel::{
+        OfflineFixtureTransport, PerformanceTier, SphericalQuadtreeSelector, TileCacheManager,
+        TileKey, TileLayerKind, decode_terrarium_elevation_m, encode_terrarium_rgb,
+        is_allowed_tile_url, lat_lon_to_unit_bf, tile_url_for_key,
+    };
+
+    // 1. Exact Terrarium RGB DEM formula: `(R*256 + G + B/256) - 32768`
+    assert!((decode_terrarium_elevation_m(128, 0, 0) - 0.0).abs() < 1e-4);
+    let everest_rgb = encode_terrarium_rgb(8_848.86);
+    assert!((decode_terrarium_elevation_m(everest_rgb[0], everest_rgb[1], everest_rgb[2]) - 8_848.86).abs() < 0.02);
+    let mariana_rgb = encode_terrarium_rgb(-10_984.0);
+    assert!((decode_terrarium_elevation_m(mariana_rgb[0], mariana_rgb[1], mariana_rgb[2]) - (-10_984.0)).abs() < 0.02);
+
+    // 2. Fail-closed scientific host allowlist (6 verified endpoints allowed, untrusted hosts blocked!)
+    let earth_k = TileKey { body_naif_id: NAIF_EARTH, layer: TileLayerKind::EarthSatelliteEsri, z: 12, x: 2915, y: 1934 };
+    let dem_k = TileKey { body_naif_id: NAIF_EARTH, layer: TileLayerKind::EarthElevationTerrarium, z: 10, x: 728, y: 483 };
+    let mars_k = TileKey { body_naif_id: NAIF_MARS_BARYCENTER, layer: TileLayerKind::MarsVikingColor, z: 4, x: 10, y: 6 };
+    let moon_k = TileKey { body_naif_id: NAIF_MOON, layer: TileLayerKind::MoonLroWac, z: 3, x: 5, y: 3 };
+    assert!(is_allowed_tile_url(&tile_url_for_key(&earth_k).unwrap()));
+    assert!(is_allowed_tile_url(&tile_url_for_key(&dem_k).unwrap()));
+    assert!(is_allowed_tile_url(&tile_url_for_key(&mars_k).unwrap()));
+    assert!(is_allowed_tile_url(&tile_url_for_key(&moon_k).unwrap()));
+    assert!(!is_allowed_tile_url("http://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/1/0/0"));
+    assert!(!is_allowed_tile_url("https://evil.example.com/tile/1/0/0"));
+    assert!(!is_allowed_tile_url("https://s3.amazonaws.com/other-bucket/secret"));
+
+    // 3. Quadtree CDLOD refinement: globe altitude (20,000 km) -> low zoom; street altitude (80 m above Kochi) -> z=18!
+    let mut qt = SphericalQuadtreeSelector::new();
+    let kochi_u = lat_lon_to_unit_bf(9.9312, 76.2673);
+    let r_earth = 6_378_137.0;
+    let cam_high = [kochi_u[0] * (r_earth + 15_000_000.0), kochi_u[1] * (r_earth + 15_000_000.0), kochi_u[2] * (r_earth + 15_000_000.0)];
+    let fwd = [-kochi_u[0], -kochi_u[1], -kochi_u[2]];
+    let has_high = !qt
+        .select_patches(
+            NAIF_EARTH,
+            TileLayerKind::EarthSatelliteEsri,
+            r_earth,
+            cam_high,
+            fwd,
+            45.0_f64.to_radians(),
+            1080.0,
+            PerformanceTier::Tier3Cinema,
+        )
+        .is_empty();
+    let z_high = qt.deepest_active_zoom();
+    assert!(has_high && z_high <= 5, "Globe view z_high={z_high}");
+
+    let cam_street = [kochi_u[0] * (r_earth + 80.0), kochi_u[1] * (r_earth + 80.0), kochi_u[2] * (r_earth + 80.0)];
+    let has_low = !qt
+        .select_patches(
+            NAIF_EARTH,
+            TileLayerKind::EarthSatelliteEsri,
+            r_earth,
+            cam_street,
+            fwd,
+            45.0_f64.to_radians(),
+            1080.0,
+            PerformanceTier::Tier3Cinema,
+        )
+        .is_empty();
+    let z_low = qt.deepest_active_zoom();
+    assert!(has_low && z_low >= 17, "Expected street zoom >= 17 at 80 m altitude, got z={z_low}");
+
+    // 4. Deterministic Offline LRU Tile Cache + Ancestor Fallback + Strict Budget Eviction (0 network calls!)
+    let mut fixture = OfflineFixtureTransport::new();
+    let parent_k = TileKey { body_naif_id: NAIF_EARTH, layer: TileLayerKind::EarthSatelliteEsri, z: 2, x: 2, y: 1 };
+    let child_k = TileKey { body_naif_id: NAIF_EARTH, layer: TileLayerKind::EarthSatelliteEsri, z: 4, x: 11, y: 6 };
+    fixture.insert_tile(&parent_k, vec![0xAB; 256 * 1024]);
+    let mut mgr = TileCacheManager::new(Arc::new(fixture), PerformanceTier::Tier0Legacy, None, 1);
+    mgr.set_budget_bytes(1_024 * 1024); // Strict 1 MiB test cap
+    mgr.insert_cached(parent_k, vec![0xAB; 300_000]);
+
+    // Child not yet loaded -> resolves seamlessly to parent_k with exact 1/4 sub-UV crop!
+    let fb = mgr.resolve_with_fallback(child_k).expect("ancestor fallback must resolve");
+    assert!(!fb.is_exact && fb.resolved_key == parent_k);
+    assert!((fb.uv_rect[2] - fb.uv_rect[0] - 0.25).abs() < 1e-6);
+
+    // Insert 6 tiles of 300 KB each into 1 MiB budget -> LRU eviction strictly caps used_bytes <= 1 MiB!
+    for i in 0..6u32 {
+        let k = TileKey { body_naif_id: NAIF_EARTH, layer: TileLayerKind::EarthSatelliteEsri, z: 5, x: i, y: 1 };
+        mgr.insert_cached(k, vec![i as u8; 300_000]);
+    }
+    let st = mgr.stats();
+    assert!(st.used_bytes <= st.budget_bytes && st.evictions >= 3);
+    eprintln!(
+        "[PILLAR-A-QT] Terrarium DEM + Allowlist + CDLOD (globe z={z_high} -> street z={z_low}) + LRU eviction ({} evictions, {} / {} B) PASS",
+        st.evictions, st.used_bytes, st.budget_bytes
+    );
+}
+
+/// Pillar E Gate — Old-Device Efficiency, Adaptive 4-Tier Governor, `O(log N)` SpatialOctree across
+/// ALL 83,848 real celestial objects (40,001 Gaia + 4,877 Exo Systems + 13,970 OpenNGC + 25,000 Cosmicflows),
+/// and strict `< 2.0 ms` CPU frame prep benchmark!
+#[test]
+fn m5_old_device_efficiency_octree_budget_and_cpu_frame_prep_gate() {
+    use std::time::Instant;
+    use brahmand_kernel::{
+        CelestialCatalogKind, ExoplanetSystemCatalog, FrameTimeGovernor, FrustumPlanes, OctreeItem,
+        PerformanceTier, SpatialOctree, SphericalQuadtreeSelector, TileLayerKind,
+        compute_body_motion_telemetry, cosmic_motion_telemetry, lat_lon_to_unit_bf,
+        latest_solar_disk_regions, parse_noaa_solar_regions_json, read_cached_feed_file,
+    };
+
+    let (data_root, _manifest, almanac) = load_locked_manifest_and_almanac();
+
+    // 1. Verify strict Tier 0..3 caps (Tier 0 <= 64 MiB tile budget, <= 48 patches, <= 5 cosmic draws)
+    let b0 = PerformanceTier::Tier0Legacy.budget();
+    let b3 = PerformanceTier::Tier3Cinema.budget();
+    assert!(b0.tile_cache_budget_bytes <= 64 * 1024 * 1024);
+    assert!(b0.max_quadtree_patches <= 48);
+    assert!(b0.max_instanced_cosmic_draws <= 5 && b3.max_instanced_cosmic_draws <= 5);
+    assert!(b3.tile_cache_budget_bytes <= 512 * 1024 * 1024);
+
+    // 2. Verify automatic FrameTimeGovernor downshift & upshift
+    let mut gov = FrameTimeGovernor::new(PerformanceTier::Tier3Cinema, true);
+    for _ in 0..40 {
+        gov.record_frame_ms(32.0);
+    }
+    assert!(
+        gov.active_tier < PerformanceTier::Tier3Cinema,
+        "Governor must step down under sustained 32 ms frames"
+    );
+    for _ in 0..180 {
+        gov.record_frame_ms(4.0);
+    }
+    assert!(
+        gov.active_tier >= PerformanceTier::Tier2High,
+        "Governor should step back up with sustained 4 ms headroom"
+    );
+
+    // 3. Build unified SpatialOctree over ALL real catalog objects (~83,848 real stars/systems/galaxies!)
+    let mut items: Vec<OctreeItem> = Vec::with_capacity(85_000);
+    let mut next_id = 0u32;
+
+    let bright = load_gaia_dr3_csv(&data_root.join("catalogs/gaia-dr3-bright.csv")).unwrap();
+    let nearby = load_gaia_dr3_csv(&data_root.join("catalogs/gaia-dr3-nearby-100pc.csv")).unwrap();
+    for s in bright.iter().chain(nearby.iter()) {
+        let ra = s.ra_deg.to_radians();
+        let dec = s.dec_deg.to_radians();
+        let (sd, cd) = dec.sin_cos();
+        let (sr, cr) = ra.sin_cos();
+        let d = (1_000.0 / s.parallax_mas.max(0.1)).min(5_000.0) as f32;
+        items.push(OctreeItem {
+            id: next_id,
+            kind: CelestialCatalogKind::GaiaStar,
+            pos: [d * (cd * cr) as f32, d * (cd * sr) as f32, d * sd as f32],
+            importance: (12.0 - s.phot_g_mean_mag as f32).max(0.1),
+        });
+        next_id += 1;
+    }
+
+    let exos = load_nasa_exoplanets_full(&data_root.join("catalogs/nasa-exoplanets-full.json")).unwrap();
+    let exo_cat = ExoplanetSystemCatalog::from_planets(exos);
+    for sys in &exo_cat.systems {
+        let p = sys.icrs_position_pc();
+        items.push(OctreeItem {
+            id: next_id,
+            kind: CelestialCatalogKind::ExoplanetHostSystem,
+            pos: [p[0] as f32, p[1] as f32, p[2] as f32],
+            importance: 5.0 + sys.planet_indices.len() as f32,
+        });
+        next_id += 1;
+    }
+
+    let ngc = load_openngc_csv(&data_root.join("catalogs/openngc.csv")).unwrap();
+    for obj in &ngc {
+        let ra = obj.ra_deg.to_radians();
+        let dec = obj.dec_deg.to_radians();
+        let (sd, cd) = dec.sin_cos();
+        let (sr, cr) = ra.sin_cos();
+        let d = 1_500.0_f32;
+        items.push(OctreeItem {
+            id: next_id,
+            kind: CelestialCatalogKind::OpenNgcObject,
+            pos: [d * (cd * cr) as f32, d * (cd * sr) as f32, d * sd as f32],
+            importance: 3.0,
+        });
+        next_id += 1;
+    }
+
+    let cf = load_cosmicflows_csv(&data_root.join("catalogs/extragalactic-cosmicflows.csv")).unwrap();
+    for g in &cf {
+        let ra = g.ra_deg.to_radians();
+        let dec = g.dec_deg.to_radians();
+        let (sd, cd) = dec.sin_cos();
+        let (sr, cr) = ra.sin_cos();
+        let d = (g.distance_mpc * 10.0) as f32;
+        items.push(OctreeItem {
+            id: next_id,
+            kind: CelestialCatalogKind::CosmicflowsGalaxy,
+            pos: [d * (cd * cr) as f32, d * (cd * sr) as f32, d * sd as f32],
+            importance: (g.group_members as f32).ln_1p(),
+        });
+        next_id += 1;
+    }
+
+    let total_indexed = items.len();
+    assert!(total_indexed >= 80_000, "Expected >= 80,000 real celestial objects, got {total_indexed}");
+    let octree = SpatialOctree::build(items, 128, 7);
+
+    // Load live NOAA regions + Earth velocity for realistic full-frame CPU prep benchmark
+    let noaa_raw = read_cached_feed_file(&data_root.join("feeds/noaa-swpc-solar-regions.json")).unwrap();
+    let (_d, active_regions) = latest_solar_disk_regions(&parse_noaa_solar_regions_json(&noaa_raw).unwrap());
+    let epoch = Epoch::from_gregorian_utc(2026, 12, 31, 12, 0, 0, 0);
+    let earth_st = almanac.state_icrs_m(NAIF_EARTH, NAIF_SSB, epoch, AberrationMode::Geometric).unwrap();
+    let sun_st = almanac.state_icrs_m(NAIF_SUN, NAIF_SSB, epoch, AberrationMode::Geometric).unwrap();
+
+    // 4. Benchmark 50 consecutive full CPU frame-prep passes (Octree frustum cull + CDLOD quadtree + NOAA + Telemetry!)
+    let mut qt = SphericalQuadtreeSelector::new();
+    let mut stack = Vec::with_capacity(256);
+    let mut visible_ids = Vec::with_capacity(12_000);
+    let kochi_u = lat_lon_to_unit_bf(9.9312, 76.2673);
+    let r_earth = 6_378_137.0;
+    let cam_pos_bf = [kochi_u[0] * (r_earth + 2_500.0), kochi_u[1] * (r_earth + 2_500.0), kochi_u[2] * (r_earth + 2_500.0)];
+    let cam_fwd_bf = [-kochi_u[0], -kochi_u[1], -kochi_u[2]];
+
+    let t0 = Instant::now();
+    let mut last_vis = 0usize;
+    let mut last_patches = 0usize;
+    for f in 0..50usize {
+        let yaw = (f as f32) * 0.05;
+        let (sy, cy) = yaw.sin_cos();
+        let frustum = FrustumPlanes::from_camera(
+            [0.0, 0.0, 0.0],
+            [cy, sy, 0.1],
+            [-sy, cy, 0.0],
+            [0.0, 0.0, 1.0],
+            45.0_f32.to_radians(),
+            16.0 / 9.0,
+            0.1,
+            25_000.0,
+        );
+        let (_visited, n_vis) = octree.query_frustum_into(&frustum, b0.max_stars, &mut stack, &mut visible_ids);
+        last_vis = n_vis;
+        let patches = qt.select_patches(
+            NAIF_EARTH,
+            TileLayerKind::EarthSatelliteEsri,
+            r_earth,
+            cam_pos_bf,
+            cam_fwd_bf,
+            45.0_f64.to_radians(),
+            1080.0,
+            PerformanceTier::Tier0Legacy,
+        );
+        last_patches = patches.len();
+        assert!(last_patches <= b0.max_quadtree_patches);
+        let _motion = compute_body_motion_telemetry(
+            almanac.pck(),
+            NAIF_EARTH,
+            "Earth",
+            earth_st.vel_m_s,
+            sun_st.vel_m_s,
+            9.9312,
+        );
+        let _cm = cosmic_motion_telemetry();
+        let _sunspots = active_regions.len();
+    }
+    let mean_cpu_ms = (t0.elapsed().as_secs_f64() * 1_000.0) / 50.0;
+    eprintln!(
+        "[PILLAR-E-EFFICIENCY] Indexed {total_indexed} real objects ({} octree nodes) | mean CPU frame prep = {mean_cpu_ms:.3} ms (limit < 2.0 ms) | Tier0 vis={last_vis}, patches={last_patches}/{}",
+        octree.node_count(),
+        b0.max_quadtree_patches
+    );
+    assert!(
+        mean_cpu_ms < 2.0,
+        "CPU frame prep {mean_cpu_ms:.3} ms exceeded 2.0 ms efficiency gate!"
+    );
+}
