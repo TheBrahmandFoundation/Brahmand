@@ -8,6 +8,8 @@
 
 pub mod coords;
 pub mod efficiency;
+pub mod live_flights;
+pub mod live_satellites;
 pub mod location;
 pub mod onboarding;
 pub mod quadtree;
@@ -23,63 +25,83 @@ pub use brahmand_ai::{
     RecallHit, TrustRing, WriteReceipt, ZoneUsage,
 };
 pub use brahmand_data::{
-    AsteroidOrbitRecord, BRAHMAND_BACKUP_ENVELOPE_AAD, BRAHMAND_CATALOG_SIG_CONTEXT,
-    BodyPhysicalConstants, CassiniRingSample, CompositeEd25519MlDsa87KeyPair, ConfirmedExoplanet,
-    DataError, DeepCatalogManifest, DeepCatalogVerification, DeepSkyKind, EarthPlace,
-    ExoplanetFilterPreset, ExoplanetHostSystem, ExoplanetRecord, ExoplanetSystemCatalog,
-    ExtragalacticObject, GaiaStarRecord, LY_PER_PARSEC, M2M5CatalogManifest,
-    M2M5VerificationReport, MEGAPARSEC_METERS, MlDsa87KeyPair, MlKem1024KeyPair,
-    NeoCloseApproachRecord, NoaaSolarRegionRecord, OfficialDatasetManifest, OpenNgcObject,
-    PARSEC_METERS, PckDatabase, PqcError, SatelliteOmmRecord, SbdbAsteroidRecord,
-    SolarActiveRegionSnapshot, SurfaceGravityProfile, TessToiCandidate, TransitLightcurvePoint,
-    VerificationReport, blackbody_rgb_from_bp_rp, blackbody_rgb_from_teff,
+    AdsbProviderKind, AsteroidOrbitRecord, BRAHMAND_BACKUP_ENVELOPE_AAD,
+    BRAHMAND_CATALOG_SIG_CONTEXT, BodyPhysicalConstants, CassiniRingSample,
+    CompositeEd25519MlDsa87KeyPair, ConfirmedExoplanet, DataError, DeepCatalogManifest,
+    DeepCatalogVerification, DeepSkyKind, EarthPlace, ExoplanetFilterPreset, ExoplanetHostSystem,
+    ExoplanetRecord, ExoplanetSystemCatalog, ExtragalacticObject, GaiaStarRecord,
+    IdentifiedStarCatalog, IdentifiedStarRecord, LY_PER_PARSEC, LiveAircraftRecord,
+    M2M5CatalogManifest, M2M5VerificationReport, MEGAPARSEC_METERS, MlDsa87KeyPair,
+    MlKem1024KeyPair, NeoCloseApproachRecord, NoaaSolarRegionRecord, OfficialDatasetManifest,
+    OpenNgcObject, PARSEC_METERS, PC_PER_YR_TO_KM_S, PckDatabase, PlanetaryMoonCatalog,
+    PlanetaryMoonRecord, PqcError, RealismLeapVerification, SatelliteOmmRecord,
+    SbdbAsteroidRecord, SolarActiveRegionSnapshot, SurfaceGravityProfile, TessToiCandidate,
+    TransitLightcurvePoint, VerificationReport, blackbody_rgb_from_bp_rp, blackbody_rgb_from_teff,
     default_m1_dataset_manifest, exoplanet_kepler_state_at_jd, exoplanet_semi_major_axis_au,
     exoplanet_vis_viva_speed_m_s, gaia_star_icrs_position_m, generate_composite_keypair,
     generate_ml_dsa_87_keypair, generate_ml_kem_1024_keypair, keygen_composite_from_seed64,
     keygen_ml_dsa_87_from_seed, keygen_ml_kem_1024_from_seed, latest_solar_disk_regions,
-    load_cosmicflows_csv, load_gaia_dr3_csv, load_jpl_sbdb_json, load_nasa_exoplanets_full,
+    load_cosmicflows_csv, load_gaia_dr3_csv, load_hyg_identified_csv,
+    load_jpl_planetary_moons_json, load_jpl_sbdb_json, load_nasa_exoplanets_full,
     load_natural_earth_coastlines, load_natural_earth_places, load_openngc_csv,
     load_real_transit_lightcurve_csv, load_tess_toi_catalog, open_brahmand_backup_envelope,
     open_hybrid_envelope, parse_celestrak_omm_json, parse_exoplanet_tap_json, parse_jpl_cad_json,
-    parse_jpl_sbdb_json, parse_noaa_solar_regions_json, read_cached_feed_file,
-    sbdb_asteroid_heliocentric_icrs_au, seal_brahmand_backup_envelope, seal_hybrid_envelope,
-    sha512_bytes, sign_catalog_manifest_composite, sign_composite, sign_ml_dsa_87,
-    snodgrass_ulrich_omega_deg_per_day, verify_catalog_manifest_composite, verify_composite,
-    verify_deep_catalogs_manifest, verify_ed25519_strict, verify_m2_m5_catalogs_manifest,
-    verify_ml_dsa_87, verify_textures_and_feeds_manifest,
+    parse_jpl_sbdb_json, parse_noaa_solar_regions_json, parse_opensky_states_json,
+    parse_readsb_adsb_json, read_cached_feed_file, sbdb_asteroid_heliocentric_icrs_au,
+    seal_brahmand_backup_envelope, seal_hybrid_envelope, sha512_bytes,
+    sign_catalog_manifest_composite, sign_composite, sign_ml_dsa_87,
+    snodgrass_ulrich_omega_deg_per_day, teff_from_bv, verify_catalog_manifest_composite,
+    verify_composite, verify_deep_catalogs_manifest, verify_ed25519_strict,
+    verify_m2_m5_catalogs_manifest, verify_ml_dsa_87, verify_realism_leap_manifest,
+    verify_textures_and_feeds_manifest,
 };
 pub use brahmand_ephemeris::{
     AberrationMode, BodyStateMeters, Duration, EARTH_SIDEREAL_OMEGA_RAD_S, EphemerisAlmanac,
     EphemerisError, Epoch, J2000_JD, JULIAN_YEAR_DAYS, LiveSkySnapshot, MODERN_DELTA_UT1_S,
-    NAIF_EARTH, NAIF_EARTH_BARYCENTER, NAIF_JUPITER_BARYCENTER, NAIF_MARS_BARYCENTER,
+    NAIF_CHARON, NAIF_EARTH, NAIF_EARTH_BARYCENTER, NAIF_JUPITER_BARYCENTER, NAIF_MARS_BARYCENTER,
     NAIF_MERCURY_BARYCENTER, NAIF_MOON, NAIF_NEPTUNE_BARYCENTER, NAIF_PLUTO_BARYCENTER,
-    NAIF_SATURN_BARYCENTER, NAIF_SSB, NAIF_SUN, NAIF_URANUS_BARYCENTER, NAIF_VENUS_BARYCENTER,
-    ObserverLocation, PrecessionNutationState, SolarEclipseKind, SolarEclipseSnapshot,
-    SubSolarPoint, TimeScale, TopocentricSkyObject, TwilightPhase, apparent_visual_magnitude,
-    bennett_refraction_deg, compute_live_sky, compute_precession_nutation,
-    deep_time_secular_planet_icrs_m, delta_t_seconds, earth_icrf_to_itrf_matrix,
-    earth_icrf_to_itrf_matrix_with_delta_t, earth_rotation_angle_rad, epoch_to_jd_ut1,
-    gmst_iau2006_rad, local_sidereal_time_hours, propagate_gaia_star_icrs_at_year,
-    sub_solar_point_deg,
+    NAIF_SATURN_BARYCENTER, NAIF_SSB, NAIF_SUN, NAIF_TITAN, NAIF_TRITON, NAIF_URANUS_BARYCENTER,
+    NAIF_VENUS_BARYCENTER, ObserverLocation, PLUTO_CHARON_MASS_RATIO, PrecessionNutationState,
+    SolarEclipseKind, SolarEclipseSnapshot, SubSolarPoint, TimeScale, TopocentricSkyObject,
+    TwilightPhase, apparent_visual_magnitude, bennett_refraction_deg, compute_live_sky,
+    compute_precession_nutation, deep_time_secular_planet_icrs_m, delta_t_seconds,
+    earth_icrf_to_itrf_matrix, earth_icrf_to_itrf_matrix_with_delta_t, earth_rotation_angle_rad,
+    ecef_to_geodetic_deg, epoch_to_jd_ut1, evaluate_moon_relative_icrs_m, gmst_iau2006_rad,
+    is_planetary_moon,
+    local_sidereal_time_hours, moon_parent_barycenter_id, moon_parent_name,
+    propagate_gaia_star_icrs_at_year, sample_moon_orbit_points_icrs_m, sub_solar_point_deg,
+    synchronous_moon_icrf_to_body_fixed,
 };
 pub use brahmand_physics::{
     BlsConfig, BlsDetectionResult, C_M_S, CantileverFemConfig, CantileverFemSolution,
     CloseApproachPrediction, CosmologicalDistances, DANDI_1930_MARCH_ROUTE,
     EXTRAGALACTIC_LANDMARKS, EngineeringMaterial, ExoplanetTransitModel, ExtragalacticLandmark,
     ForceConfig, HabitableZoneAu, HistoricalWaypoint, Ias15Config, Ias15Integrator, Ias15StepStats,
-    KILOPARSEC_METERS, LUNAR_DISTANCE_M, MILKY_WAY_SPIRAL_ARMS, MilkyWayTracer, NBodyBody,
-    NIST_MATERIALS, Ogc3dTileNode, OsculatingElements, PLANCK2018_H0_KM_S_MPC, PLANCK2018_OMEGA_L,
+    KILOPARSEC_METERS, LUNAR_DISTANCE_M, MILKY_WAY_SPIRAL_ARMS, NBodyBody, NIST_MATERIALS,
+    Ogc3dTileNode, OsculatingElements, PLANCK2018_H0_KM_S_MPC, PLANCK2018_OMEGA_L,
     PLANCK2018_OMEGA_M, PhysicsError, PolicyImpactReport, PolicyImpactScenario,
-    SOLAR_TO_EARTH_RADIUS, SUN_GALACTIC_Z0_KPC, SUN_GALACTOCENTRIC_R0_KPC, SpiralArmSpec,
-    StellarOccultationGeometry, SystemInvariants, WhFastIntegrator, compute_accelerations,
-    compute_exoplanet_transit, compute_habitable_zone_au, compute_invariants,
-    dandi_route_geodesic_km, elements_to_icrs_state, evaluate_milky_way_density,
-    evaluate_stellar_occultation, galactic_vec_to_icrs, geodesic_distance_km,
-    heliocentric_to_galactocentric_kpc, icrs_deg_to_galactic_deg, keplerian_radial_velocity_m_s,
-    milky_way_circular_velocity_km_s, ogc_tile_needs_refinement, planck2018_distances,
-    planck2018_universe_age_gyr, predict_neo_close_approach, run_bls_periodogram,
-    run_lomb_scargle_peak, rv_minimum_mass_earth, s2_cell_id_from_lat_lon,
-    sample_milky_way_structure, simulate_policy_impact, solve_cantilever_beam_fem,
+    SOLAR_TO_EARTH_RADIUS, SUN_GALACTIC_Z0_KPC, SUN_GALACTOCENTRIC_R0_KPC, Sgp4Elements,
+    Sgp4Propagation, Sgp4Propagator, SpiralArmSpec, StellarOccultationGeometry, SystemInvariants,
+    WhFastIntegrator, compute_accelerations, compute_exoplanet_transit, compute_habitable_zone_au,
+    compute_invariants, dandi_route_geodesic_km, elements_to_icrs_state, evaluate_milky_way_density,
+    evaluate_stellar_occultation, galactic_vec_to_icrs, geodesic_distance_km, gregorian_to_jd,
+    gstime_iau82, heliocentric_to_galactocentric_kpc, icrs_deg_to_galactic_deg,
+    keplerian_radial_velocity_m_s, known_galactic_landmark_distance_kpc,
+    milky_way_circular_velocity_km_s, ogc_tile_needs_refinement, parse_omm_epoch_to_jd,
+    planck2018_distances, planck2018_universe_age_gyr, predict_neo_close_approach,
+    run_bls_periodogram, run_lomb_scargle_peak, rv_minimum_mass_earth, s2_cell_id_from_lat_lon,
+    simulate_policy_impact, solve_cantilever_beam_fem,
+};
+pub use live_flights::{
+    ALLOWED_FLIGHT_URL_PREFIXES, FlightError, FlightTransport, LiveFlightState, LiveFlightTracker,
+    OfflineFlightTransport, StrictAllowlistFlightCurlTransport, WGS84_MEAN_RADIUS_M,
+    geodetic_heading_unit_ecef, geodetic_to_wgs84_ecef_m, is_allowed_flight_url,
+    propagate_geodesic_dead_reckoning,
+};
+pub use live_satellites::{
+    ALLOWED_CELESTRAK_URL_PREFIX, BRAHMAND_LIVE_USER_AGENT, CELESTRAK_MIN_CACHE_TTL_SECS,
+    LiveSatelliteState, LiveSatelliteTracker, SatelliteCatalogEntry, SatelliteCategory,
+    SatelliteFilter, SatelliteOrbitTrack, classify_satellite, is_allowed_celestrak_url,
 };
 pub use coords::{
     COSMIC_CELL_M, CameraRelativeSubmission, CoordinateLevel, DepthFrustumPass, GridPosition,
@@ -193,9 +215,10 @@ pub const MAJOR_SOLAR_SYSTEM_BODIES: &[(i32, &str)] = &[
     (NAIF_PLUTO_BARYCENTER, "Pluto"),
 ];
 
-/// Unified headless Omniverse Engine Kernel (Milestone 1 Real Solar System).
+/// Unified headless Omniverse Engine Kernel (Milestone 1 Real Solar System + 35 Planetary Moons).
 pub struct OmniverseKernel {
     almanac: EphemerisAlmanac,
+    moons: PlanetaryMoonCatalog,
     mode: SimulationMode,
     current_epoch: Epoch,
     live_bodies: Vec<NBodyBody>,
@@ -213,6 +236,12 @@ impl OmniverseKernel {
         language_track: LanguageTrack,
     ) -> Result<Self, KernelError> {
         let almanac = EphemerisAlmanac::load_verified(data_root, manifest)?;
+        let moons_path = data_root.join("catalogs/jpl-planetary-moons.json");
+        let moons = if moons_path.exists() {
+            load_jpl_planetary_moons_json(&moons_path)?
+        } else {
+            PlanetaryMoonCatalog::default()
+        };
         let live_bodies = Self::seed_nbody_from_almanac(&almanac, initial_epoch)?;
         let ias15 = Ias15Integrator::new(live_bodies.len(), 43_200.0, Ias15Config::default());
         let whfast = WhFastIntegrator::default();
@@ -220,6 +249,7 @@ impl OmniverseKernel {
 
         Ok(Self {
             almanac,
+            moons,
             mode: SimulationMode::AuthoritativeEphemeris {
                 aberration: AberrationMode::Geometric,
             },
@@ -273,6 +303,10 @@ impl OmniverseKernel {
 
     pub fn almanac(&self) -> &EphemerisAlmanac {
         &self.almanac
+    }
+
+    pub fn moons(&self) -> &PlanetaryMoonCatalog {
+        &self.moons
     }
 
     pub fn ava_mut(&mut self) -> &mut BrahmandAvaCompanion {
@@ -353,7 +387,12 @@ impl OmniverseKernel {
 
     /// Produce an immutable `RenderFrameSnapshot` for Bevy / `wgpu` / visionOS / OpenXR consumers.
     pub fn snapshot(&self) -> Result<RenderFrameSnapshot, KernelError> {
-        let mut bodies = Vec::with_capacity(MAJOR_SOLAR_SYSTEM_BODIES.len());
+        let mut bodies = Vec::with_capacity(MAJOR_SOLAR_SYSTEM_BODIES.len() + self.moons.moons.len());
+        type ParentBodyState = ([f64; 3], [f64; 3], [f64; 3]);
+        let mut major_states: std::collections::HashMap<i32, ParentBodyState> =
+            std::collections::HashMap::with_capacity(MAJOR_SOLAR_SYSTEM_BODIES.len());
+        let jd_tdb = self.current_epoch.to_jde_tdb_days();
+
         let invariants = match self.mode {
             SimulationMode::AuthoritativeEphemeris { aberration } => {
                 for &(naif_id, name) in MAJOR_SOLAR_SYSTEM_BODIES {
@@ -371,6 +410,7 @@ impl OmniverseKernel {
                         .almanac
                         .icrf_to_body_fixed_matrix(phys_id, self.current_epoch)
                         .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+                    major_states.insert(naif_id, (st.pos_m, st.vel_m_s, rot[2]));
                     bodies.push(BodyRenderSnapshot {
                         naif_id,
                         name: name.to_string(),
@@ -400,6 +440,7 @@ impl OmniverseKernel {
                         .almanac
                         .icrf_to_body_fixed_matrix(phys_id, self.current_epoch)
                         .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+                    major_states.insert(b.naif_id, (b.pos_m, b.vel_m_s, rot[2]));
                     bodies.push(BodyRenderSnapshot {
                         naif_id: b.naif_id,
                         name: b.name.clone(),
@@ -413,9 +454,87 @@ impl OmniverseKernel {
             }
         };
 
+        // Evaluate all 35 real JPL Horizons planetary moons + Pluto–Charon binary barycenter split!
+        if !self.moons.moons.is_empty() {
+            // Apply real binary barycenter offset to Pluto (`9`) when Charon (`901`) is present
+            if let Some(charon) = self.moons.by_naif_id(NAIF_CHARON)
+                && let Some(&(bary_pos, bary_vel, pluto_pole)) =
+                    major_states.get(&NAIF_PLUTO_BARYCENTER)
+            {
+                let (c_rel_pos, c_rel_vel) =
+                    evaluate_moon_relative_icrs_m(charon, jd_tdb, Some(pluto_pole));
+                let pluto_pos = [
+                    bary_pos[0] - PLUTO_CHARON_MASS_RATIO * c_rel_pos[0],
+                    bary_pos[1] - PLUTO_CHARON_MASS_RATIO * c_rel_pos[1],
+                    bary_pos[2] - PLUTO_CHARON_MASS_RATIO * c_rel_pos[2],
+                ];
+                let pluto_vel = [
+                    bary_vel[0] - PLUTO_CHARON_MASS_RATIO * c_rel_vel[0],
+                    bary_vel[1] - PLUTO_CHARON_MASS_RATIO * c_rel_vel[1],
+                    bary_vel[2] - PLUTO_CHARON_MASS_RATIO * c_rel_vel[2],
+                ];
+                if let Some(pluto_body) = bodies.iter_mut().find(|b| b.naif_id == NAIF_PLUTO_BARYCENTER) {
+                    pluto_body.ssb_grid_position = GridPosition::ssb_meters(pluto_pos);
+                    pluto_body.velocity_m_s = pluto_vel;
+                }
+            }
+
+            for moon in &self.moons.moons {
+                let Some(&(parent_pos, parent_vel, parent_pole)) =
+                    major_states.get(&moon.parent_barycenter_id)
+                else {
+                    continue;
+                };
+                let (rel_pos, rel_vel) =
+                    evaluate_moon_relative_icrs_m(moon, jd_tdb, Some(parent_pole));
+                let scale = if moon.naif_id == NAIF_CHARON {
+                    1.0 - PLUTO_CHARON_MASS_RATIO
+                } else {
+                    1.0
+                };
+                let abs_pos = [
+                    parent_pos[0] + scale * rel_pos[0],
+                    parent_pos[1] + scale * rel_pos[1],
+                    parent_pos[2] + scale * rel_pos[2],
+                ];
+                let abs_vel = [
+                    parent_vel[0] + scale * rel_vel[0],
+                    parent_vel[1] + scale * rel_vel[1],
+                    parent_vel[2] + scale * rel_vel[2],
+                ];
+                let radii_m = self
+                    .almanac
+                    .pck()
+                    .body(moon.naif_id)
+                    .map(|b| [b.radii_km[0] * 1e3, b.radii_km[1] * 1e3, b.radii_km[2] * 1e3])
+                    .or_else(|_| {
+                        moon.radii_fallback_km
+                            .map(|r| [r[0] * 1e3, r[1] * 1e3, r[2] * 1e3])
+                            .ok_or(())
+                    })
+                    .unwrap_or_else(|_| {
+                        let r = moon.mean_radius_km.unwrap_or(10.0) * 1e3;
+                        [r, r, r]
+                    });
+                let rot = self
+                    .almanac
+                    .icrf_to_body_fixed_matrix(moon.naif_id, self.current_epoch)
+                    .unwrap_or_else(|_| synchronous_moon_icrf_to_body_fixed(rel_pos, rel_vel));
+
+                bodies.push(BodyRenderSnapshot {
+                    naif_id: moon.naif_id,
+                    name: moon.name.clone(),
+                    ssb_grid_position: GridPosition::ssb_meters(abs_pos),
+                    velocity_m_s: abs_vel,
+                    radii_m,
+                    icrf_to_body_fixed: rot,
+                });
+            }
+        }
+
         Ok(RenderFrameSnapshot {
             epoch_utc: self.current_epoch.to_string(),
-            julian_date_tdb: self.current_epoch.to_jde_tdb_days(),
+            julian_date_tdb: jd_tdb,
             mode: self.mode,
             bodies,
             invariants,

@@ -208,109 +208,46 @@ pub fn evaluate_milky_way_density(x_kpc: f64, y_kpc: f64, z_kpc: f64) -> (f64, f
     (bulge + disk, arm_hii, dust)
 }
 
-/// Deterministic volumetric 3D Milky Way sample point (used for GPU instancing at `10^21 m` galaxy scale).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MilkyWayTracer {
-    /// Heliocentric ICRS position in **kiloparsecs** (`kpc`).
-    pub helio_icrs_kpc: [f64; 3],
-    /// Physically calibrated linear RGB color (warm K/M bulge, blue O/B spiral arms, H-alpha rose knots, dark dust).
-    pub rgb: [f32; 3],
-    /// Visual radius in pixels & opacity.
-    pub size_px: f32,
-    pub alpha: f32,
-}
-
-/// Generate a deterministic physically grounded 3D Milky Way tracer cloud (`Reid et al. 2019` 4-arm
-/// spiral + Galactic Bar + dust lanes) in exact heliocentric ICRS `kpc` coordinates for GPU rendering.
-pub fn sample_milky_way_structure(count: usize) -> Vec<MilkyWayTracer> {
-    let mut out = Vec::with_capacity(count);
-    let mut state: u64 = 0xB4A4_4D41_4E44_2019; // Deterministic Halton/LCG integration sampler
-    let mut next_u = || -> f64 {
-        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-        ((state >> 11) as f64) / ((1u64 << 53) as f64)
-    };
-
-    let n_bulge = count / 5;
-    let n_arms = (count * 3) / 5;
-    let n_dust = count.saturating_sub(n_bulge + n_arms);
-
-    // 1. Central Galactic Bar & Nuclear Bulge (warm 4,200 K K-giant population)
-    let bar_ang = 27.0_f64.to_radians();
-    for _ in 0..n_bulge {
-        let u1 = next_u().max(1e-6);
-        let u2 = next_u();
-        let rad = (-u1.ln()).min(4.0);
-        let theta = u2 * std::f64::consts::TAU;
-        let xb = rad * 1.45 * theta.cos();
-        let yb = rad * 0.62 * theta.sin();
-        let zb = (next_u() - 0.5) * 0.85 * (-rad * 0.4).exp();
-        let x_gc = xb * bar_ang.cos() - yb * bar_ang.sin();
-        let y_gc = xb * bar_ang.sin() + yb * bar_ang.cos();
-        let g_helio = [
-            x_gc + SUN_GALACTOCENTRIC_R0_KPC,
-            y_gc,
-            zb - SUN_GALACTIC_Z0_KPC,
-        ];
-        out.push(MilkyWayTracer {
-            helio_icrs_kpc: galactic_vec_to_icrs(g_helio),
-            rgb: [1.0, 0.84, 0.62],
-            size_px: 2.8,
-            alpha: 0.42,
-        });
-    }
-
-    // 2. Reid et al. (2019) BeSSeL 4-Arm Logarithmic Spiral Structure + HII star-forming knots
-    for i in 0..n_arms {
-        let arm = &MILKY_WAY_SPIRAL_ARMS[i % MILKY_WAY_SPIRAL_ARMS.len()];
-        let frac = next_u();
-        let beta_deg = arm.beta_span_deg.0 + frac * (arm.beta_span_deg.1 - arm.beta_span_deg.0);
-        let tan_psi = arm.pitch_deg.to_radians().tan();
-        let r_base = arm.r_kink_kpc * ((beta_deg - arm.beta_kink_deg).to_radians() * tan_psi).exp();
-        if r_base > 16.5 {
-            continue;
+/// Authoritative cataloged OpenNGC Galactic landmark distances (`kpc`, peer-reviewed astrometry)
+/// used so 3D Milky Way mode NEVER plots unmeasured objects onto synthetic placeholder shells!
+pub fn known_galactic_landmark_distance_kpc(name: &str, messier: Option<&str>) -> Option<f64> {
+    if let Some(m) = messier {
+        let m_norm = m.trim().trim_start_matches(['M', 'm', '0']);
+        if let Some(d) = match m_norm {
+            "1" => Some(2.00),   // Crab Nebula SNR
+            "4" => Some(1.85),   // NGC 6121 Globular Cluster
+            "6" => Some(0.49),   // Butterfly Cluster
+            "7" => Some(0.30),   // Ptolemy Cluster
+            "8" => Some(1.25),   // Lagoon Nebula
+            "11" => Some(1.88),  // Wild Duck Cluster
+            "13" => Some(7.42),  // Great Hercules Globular Cluster
+            "15" => Some(10.4),  // Pegasus Globular Cluster
+            "16" => Some(1.74),  // Eagle Nebula
+            "17" => Some(1.60),  // Omega Nebula
+            "20" => Some(1.27),  // Trifid Nebula
+            "22" => Some(3.20),  // Sagittarius Globular Cluster
+            "27" => Some(0.38),  // Dumbbell Nebula
+            "42" => Some(0.412), // Orion Nebula (VLBA parallax)
+            "43" => Some(0.412), // De Mairan's Nebula
+            "44" => Some(0.186), // Beehive Cluster (Gaia DR3)
+            "45" => Some(0.136), // Pleiades (Gaia DR3)
+            "57" => Some(0.79),  // Ring Nebula
+            "92" => Some(8.30),  // Hercules Globular
+            _ => None,
+        } {
+            return Some(d);
         }
-        let jitter_r = (next_u() + next_u() - 1.0) * arm.width_kpc * 1.4;
-        let r = (r_base + jitter_r).max(1.8);
-        let b_rad = beta_deg.to_radians();
-        let x_gc = -r * b_rad.cos();
-        let y_gc = -r * b_rad.sin();
-        let z_gc = (next_u() + next_u() - 1.0) * 0.22;
-        let g_helio = [
-            x_gc + SUN_GALACTOCENTRIC_R0_KPC,
-            y_gc,
-            z_gc - SUN_GALACTIC_Z0_KPC,
-        ];
-        let is_hii = next_u() < 0.08;
-        let rgb = if is_hii {
-            [0.95, 0.36, 0.56] // H-alpha 656.3 nm ionized nebula knot
-        } else {
-            [0.64, 0.80, 1.00] // Young O/B spiral arm association
-        };
-        out.push(MilkyWayTracer {
-            helio_icrs_kpc: galactic_vec_to_icrs(g_helio),
-            rgb,
-            size_px: if is_hii { 3.2 } else { 2.0 },
-            alpha: if is_hii { 0.58 } else { 0.30 },
-        });
     }
-
-    // 3. Outer Exponential Stellar Disk + Warm Dust Lanes
-    for _ in 0..n_dust {
-        let r = (-next_u().max(1e-5).ln() * 3.4).min(17.5);
-        let phi = next_u() * std::f64::consts::TAU;
-        let z_gc = (next_u() + next_u() - 1.0) * 0.14;
-        let g_helio = [
-            r * phi.cos() + SUN_GALACTOCENTRIC_R0_KPC,
-            r * phi.sin(),
-            z_gc - SUN_GALACTIC_Z0_KPC,
-        ];
-        out.push(MilkyWayTracer {
-            helio_icrs_kpc: galactic_vec_to_icrs(g_helio),
-            rgb: [0.58, 0.52, 0.48],
-            size_px: 2.4,
-            alpha: 0.18,
-        });
+    match name {
+        "NGC5139" => Some(5.43), // Omega Centauri
+        "NGC0104" => Some(4.52), // 47 Tucanae
+        "NGC3372" => Some(2.60), // Carina Nebula
+        "NGC2237" | "NGC2244" => Some(1.60), // Rosette Nebula
+        "NGC7000" => Some(0.79), // North America Nebula
+        "NGC0869" => Some(2.30), // Double Cluster h Persei
+        "NGC0884" => Some(2.34), // Double Cluster chi Persei
+        "NGC6992" => Some(0.74), // Veil Nebula
+        "NGC7293" => Some(0.20), // Helix Nebula
+        _ => None,
     }
-
-    out
 }

@@ -22,7 +22,7 @@ pub use atlas::{TILE_ATLAS_CAPACITY, TILE_ATLAS_DIM, TileAtlasGpu};
 pub use camera::{CameraMode, UniverseCamera};
 pub use renderer::{
     BrahmandRenderer, CosmicSceneMode, ExoplanetPlanetRenderItem, ExoplanetSystemRenderView,
-    OrbitPolyline, RenderSceneInput, RenderStats, ScreenProjection,
+    OrbitPolyline, RenderSceneInput, RenderStats, ResolvedStarRenderItem, ScreenProjection,
 };
 pub use textures::TextureBank;
 

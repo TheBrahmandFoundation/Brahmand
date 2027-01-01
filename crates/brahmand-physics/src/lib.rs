@@ -21,6 +21,7 @@ pub mod forces;
 pub mod ias15;
 pub mod milky_way;
 pub mod predictions;
+pub mod sgp4;
 pub mod whfast;
 
 pub use cosmology::{
@@ -44,15 +45,19 @@ pub use forces::{
 };
 pub use ias15::{Ias15Config, Ias15Integrator, Ias15StepStats};
 pub use milky_way::{
-    KILOPARSEC_METERS, MILKY_WAY_SPIRAL_ARMS, MilkyWayTracer, SUN_GALACTIC_Z0_KPC,
-    SUN_GALACTOCENTRIC_R0_KPC, SpiralArmSpec, evaluate_milky_way_density, galactic_vec_to_icrs,
-    heliocentric_to_galactocentric_kpc, icrs_deg_to_galactic_deg, milky_way_circular_velocity_km_s,
-    sample_milky_way_structure,
+    KILOPARSEC_METERS, MILKY_WAY_SPIRAL_ARMS, SUN_GALACTIC_Z0_KPC, SUN_GALACTOCENTRIC_R0_KPC,
+    SpiralArmSpec, evaluate_milky_way_density, galactic_vec_to_icrs,
+    heliocentric_to_galactocentric_kpc, icrs_deg_to_galactic_deg,
+    known_galactic_landmark_distance_kpc, milky_way_circular_velocity_km_s,
 };
 pub use predictions::{
     CloseApproachPrediction, ExoplanetTransitModel, IAU2006_OBLIQUITY_J2000_RAD, LUNAR_DISTANCE_M,
     OsculatingElements, StellarOccultationGeometry, compute_exoplanet_transit,
     elements_to_icrs_state, evaluate_stellar_occultation, predict_neo_close_approach,
+};
+pub use sgp4::{
+    Sgp4Elements, Sgp4Propagation, Sgp4Propagator, WGS72_MU_KM3_S2, WGS72_RADIUS_KM,
+    gregorian_to_jd, gstime_iau82, parse_omm_epoch_to_jd,
 };
 pub use whfast::WhFastIntegrator;
 

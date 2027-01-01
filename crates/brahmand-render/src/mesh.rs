@@ -28,12 +28,13 @@ impl SphereVertex {
     }
 }
 
-/// GPU-instanced point/billboard record for 60,000+ real 3D ESA Gaia DR3 stars & NASA/JPL SBDB asteroids.
+/// GPU-instanced point/billboard record for 135,000+ real 3D identified stars & NASA/JPL SBDB asteroids.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct PointInstance {
-    /// Stars: unit ICRS direction (`xyz`), diameter_px (`w`).
+    /// Stars: true 3D ICRS parsec position (`xyz`) and absolute magnitude `M_V` (`w`).
     /// Asteroids: heliocentric ICRS position in AU (`xyz`), diameter_px (`w`).
+    /// Cosmic: kpc or Mpc 3D position (`xyz`), diameter_px (`w`).
     pub pos_size: [f32; 4],
     /// Planckian linear RGB color (`rgb`), intensity / opacity (`a`).
     pub color_alpha: [f32; 4],
@@ -43,6 +44,35 @@ impl PointInstance {
     pub const ATTRIBS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
         0 => Float32x4,
         1 => Float32x4
+    ];
+
+    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBS,
+        }
+    }
+}
+
+/// GPU-instanced 3D marker for real Earth-orbiting satellites (glowing diamond) and
+/// heading-oriented live ADS-B aircraft (swept aviation chevron).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct MarkerInstance {
+    /// Camera-relative virtual 3D position (`xyz`) and screen-space radius in pixels (`w`).
+    pub pos_size: [f32; 4],
+    /// Linear RGB color (`rgb`) and shape kind (`w`: `0.0 = satellite`, `1.0 = aircraft chevron`).
+    pub color_kind: [f32; 4],
+    /// Unit heading tangent vector in ICRS (`xyz`) and opacity (`w`).
+    pub heading_alpha: [f32; 4],
+}
+
+impl MarkerInstance {
+    pub const ATTRIBS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
+        0 => Float32x4,
+        1 => Float32x4,
+        2 => Float32x4
     ];
 
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {

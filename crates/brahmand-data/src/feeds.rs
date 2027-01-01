@@ -27,7 +27,7 @@ pub struct NeoCloseApproachRecord {
     pub abs_mag_h: Option<f64>,
 }
 
-/// Real active Earth-orbiting satellite record from CelesTrak GP OMM JSON (`ISS`, `CSS`, etc.).
+/// Real active Earth-orbiting satellite record from CelesTrak GP OMM JSON (`stations`, `gnss`, `weather`, `active`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SatelliteOmmRecord {
     #[serde(rename = "OBJECT_NAME")]
@@ -50,7 +50,71 @@ pub struct SatelliteOmmRecord {
     pub arg_of_pericenter_deg: f64,
     #[serde(rename = "MEAN_ANOMALY")]
     pub mean_anomaly_deg: f64,
+    #[serde(rename = "BSTAR", default)]
+    pub bstar: f64,
+    #[serde(rename = "MEAN_MOTION_DOT", default)]
+    pub mean_motion_dot: f64,
+    #[serde(rename = "MEAN_MOTION_DDOT", default)]
+    pub mean_motion_ddot: f64,
+    #[serde(rename = "EPHEMERIS_TYPE", default)]
+    pub ephemeris_type: u8,
+    #[serde(rename = "CLASSIFICATION_TYPE", default)]
+    pub classification_type: String,
+    #[serde(rename = "ELEMENT_SET_NO", default)]
+    pub element_set_no: u32,
+    #[serde(rename = "REV_AT_EPOCH", default)]
+    pub rev_at_epoch: u64,
 }
+
+/// Free open unauthenticated live ADS-B data source tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AdsbProviderKind {
+    AdsbFi,
+    AdsbLol,
+    OpenSky,
+}
+
+impl AdsbProviderKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AdsbFi => "adsb.fi",
+            Self::AdsbLol => "adsb.lol",
+            Self::OpenSky => "OpenSky",
+        }
+    }
+}
+
+/// Real live ADS-B aircraft state vector normalized strictly into SI units (`deg`, `m`, `m/s`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveAircraftRecord {
+    pub icao24: String,
+    pub callsign: String,
+    pub registration: String,
+    pub aircraft_type: String,
+    pub description: String,
+    pub origin_country: String,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    /// Barometric (or geometric fallback) altitude above WGS84 sea level in meters (`m`).
+    pub altitude_m: f64,
+    /// Ground speed in meters per second (`m/s`).
+    pub ground_speed_m_s: f64,
+    /// True ground track heading clockwise from North in degrees (`0..360`).
+    pub track_deg: f64,
+    /// Vertical climb/descent rate in meters per second (`m/s`).
+    pub vertical_rate_m_s: f64,
+    pub on_ground: bool,
+    pub squawk: String,
+    /// Age of last position contact in seconds at snapshot time.
+    pub seen_pos_s: f64,
+    pub provider: AdsbProviderKind,
+    /// Unix epoch timestamp (seconds) of this live observation.
+    pub snapshot_unix_s: f64,
+}
+
+const FEET_TO_METERS: f64 = 0.3048;
+const KNOTS_TO_M_S: f64 = 1_852.0 / 3_600.0;
+const FPM_TO_M_S: f64 = 0.3048 / 60.0;
 
 /// Real confirmed exoplanet record from NASA Exoplanet Archive TAP Sync JSON (Milestone 2 foundation).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -132,12 +196,221 @@ pub fn parse_jpl_cad_json(raw: &str) -> Result<Vec<NeoCloseApproachRecord>, Data
     Ok(out)
 }
 
-/// Parse official CelesTrak GP OMM JSON response (`stations` / `active`).
+/// Parse official CelesTrak GP OMM JSON response (`stations` / `gnss` / `weather` / `active`).
 pub fn parse_celestrak_omm_json(raw: &str) -> Result<Vec<SatelliteOmmRecord>, DataError> {
     serde_json::from_str(raw).map_err(|e| DataError::ParseError {
         context: "celestrak-omm.json".into(),
         detail: e.to_string(),
     })
+}
+
+/// Parse readsb/tar1090 live ADS-B JSON (`opendata.adsb.fi` v3 & `api.adsb.lol` v2).
+pub fn parse_readsb_adsb_json(
+    raw: &str,
+    provider: AdsbProviderKind,
+    now_unix_s: f64,
+) -> Result<Vec<LiveAircraftRecord>, DataError> {
+    let v: serde_json::Value = serde_json::from_str(raw).map_err(|e| DataError::ParseError {
+        context: format!("adsb-readsb-{}", provider.label()),
+        detail: e.to_string(),
+    })?;
+    let snap_time = v
+        .get("now")
+        .and_then(|n| n.as_f64())
+        .map(|t| if t > 1e12 { t / 1_000.0 } else { t })
+        .unwrap_or(now_unix_s);
+    let arr = v
+        .get("ac")
+        .or_else(|| v.get("aircraft"))
+        .and_then(|a| a.as_array())
+        .ok_or_else(|| DataError::ParseError {
+            context: format!("adsb-readsb-{}", provider.label()),
+            detail: "missing `ac` / `aircraft` array".into(),
+        })?;
+
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(lat_deg) = item.get("lat").and_then(|x| x.as_f64()) else {
+            continue;
+        };
+        let Some(lon_deg) = item.get("lon").and_then(|x| x.as_f64()) else {
+            continue;
+        };
+        if !lat_deg.is_finite()
+            || !lon_deg.is_finite()
+            || !(-90.0..=90.0).contains(&lat_deg)
+            || !(-180.0..=180.0).contains(&lon_deg)
+        {
+            continue;
+        }
+        let icao24 = item
+            .get("hex")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if icao24.is_empty() {
+            continue;
+        }
+        let callsign = item
+            .get("flight")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let registration = item
+            .get("r")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let aircraft_type = item
+            .get("t")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let description = item
+            .get("desc")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let squawk = item
+            .get("squawk")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        let (on_ground, alt_ft) = match item.get("alt_baro") {
+            Some(serde_json::Value::String(s)) if s.eq_ignore_ascii_case("ground") => (true, 0.0),
+            Some(val) if val.as_f64().is_some() => (false, val.as_f64().unwrap_or(0.0)),
+            _ => (
+                false,
+                item.get("alt_geom").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            ),
+        };
+        let altitude_m = (alt_ft * FEET_TO_METERS).clamp(0.0, 28_000.0);
+        let gs_kt = item.get("gs").and_then(|x| x.as_f64()).unwrap_or(0.0).max(0.0);
+        let ground_speed_m_s = gs_kt * KNOTS_TO_M_S;
+        let track_deg = item
+            .get("track")
+            .or_else(|| item.get("true_heading"))
+            .or_else(|| item.get("mag_heading"))
+            .and_then(|x| x.as_f64())
+            .unwrap_or(0.0)
+            .rem_euclid(360.0);
+        let vr_fpm = item
+            .get("baro_rate")
+            .or_else(|| item.get("geom_rate"))
+            .and_then(|x| x.as_f64())
+            .unwrap_or(0.0);
+        let vertical_rate_m_s = (vr_fpm * FPM_TO_M_S).clamp(-60.0, 60.0);
+        let seen_pos_s = item
+            .get("seen_pos")
+            .or_else(|| item.get("seen"))
+            .and_then(|x| x.as_f64())
+            .unwrap_or(0.0)
+            .max(0.0);
+
+        out.push(LiveAircraftRecord {
+            icao24,
+            callsign,
+            registration,
+            aircraft_type,
+            description,
+            origin_country: String::new(),
+            lat_deg,
+            lon_deg,
+            altitude_m,
+            ground_speed_m_s,
+            track_deg,
+            vertical_rate_m_s,
+            on_ground,
+            squawk,
+            seen_pos_s,
+            provider,
+            snapshot_unix_s: snap_time,
+        });
+    }
+    Ok(out)
+}
+
+/// Parse OpenSky Network global `/api/states/all` JSON response (SI meters & m/s natively).
+pub fn parse_opensky_states_json(raw: &str) -> Result<(f64, Vec<LiveAircraftRecord>), DataError> {
+    let v: serde_json::Value = serde_json::from_str(raw).map_err(|e| DataError::ParseError {
+        context: "opensky-states-all.json".into(),
+        detail: e.to_string(),
+    })?;
+    let snap_time = v.get("time").and_then(|t| t.as_f64()).unwrap_or(0.0);
+    let Some(states) = v.get("states").and_then(|s| s.as_array()) else {
+        return Ok((snap_time, Vec::new()));
+    };
+
+    let mut out = Vec::with_capacity(states.len());
+    for row in states {
+        let Some(cols) = row.as_array() else { continue };
+        if cols.len() < 12 {
+            continue;
+        }
+        let Some(lon_deg) = cols[5].as_f64() else { continue };
+        let Some(lat_deg) = cols[6].as_f64() else { continue };
+        if !lat_deg.is_finite()
+            || !lon_deg.is_finite()
+            || !(-90.0..=90.0).contains(&lat_deg)
+            || !(-180.0..=180.0).contains(&lon_deg)
+        {
+            continue;
+        }
+        let icao24 = cols[0].as_str().unwrap_or("").trim().to_ascii_lowercase();
+        if icao24.is_empty() {
+            continue;
+        }
+        let callsign = cols[1].as_str().unwrap_or("").trim().to_string();
+        let origin_country = cols[2].as_str().unwrap_or("").trim().to_string();
+        let time_pos = cols[3].as_f64().unwrap_or(snap_time);
+        let on_ground = cols[8].as_bool().unwrap_or(false);
+        let altitude_m = if on_ground {
+            0.0
+        } else {
+            cols[7]
+                .as_f64()
+                .or_else(|| cols.get(13).and_then(|x| x.as_f64()))
+                .unwrap_or(0.0)
+                .clamp(0.0, 28_000.0)
+        };
+        let ground_speed_m_s = cols[9].as_f64().unwrap_or(0.0).max(0.0);
+        let track_deg = cols[10].as_f64().unwrap_or(0.0).rem_euclid(360.0);
+        let vertical_rate_m_s = cols[11].as_f64().unwrap_or(0.0).clamp(-60.0, 60.0);
+        let squawk = cols
+            .get(14)
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+
+        out.push(LiveAircraftRecord {
+            icao24,
+            callsign,
+            registration: String::new(),
+            aircraft_type: String::new(),
+            description: String::new(),
+            origin_country,
+            lat_deg,
+            lon_deg,
+            altitude_m,
+            ground_speed_m_s,
+            track_deg,
+            vertical_rate_m_s,
+            on_ground,
+            squawk,
+            seen_pos_s: (snap_time - time_pos).max(0.0),
+            provider: AdsbProviderKind::OpenSky,
+            snapshot_unix_s: snap_time,
+        });
+    }
+    Ok((snap_time, out))
 }
 
 /// Parse official NASA Exoplanet Archive TAP Sync JSON response.
@@ -409,4 +682,85 @@ pub fn verify_textures_and_feeds_manifest(data_root: &Path) -> Result<(usize, us
         }
     }
     Ok((manifest.textures.len(), manifest.feeds.len()))
+}
+
+#[derive(Deserialize)]
+struct RealismLeapEntry {
+    sha256: String,
+    #[allow(dead_code)]
+    bytes: u64,
+    #[serde(default)]
+    records: usize,
+}
+
+#[derive(Deserialize)]
+struct RealismLeapManifest {
+    #[serde(default)]
+    feeds: BTreeMap<String, RealismLeapEntry>,
+    #[serde(default)]
+    catalogs: BTreeMap<String, RealismLeapEntry>,
+    #[serde(default)]
+    textures: BTreeMap<String, RealismLeapEntry>,
+}
+
+/// Summary after fail-closed SHA-256 verification of `brahmand-realism-leap-manifest.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RealismLeapVerification {
+    pub feeds_verified: usize,
+    pub catalogs_verified: usize,
+    pub textures_verified: usize,
+    pub total_records: usize,
+}
+
+/// Cryptographically verify every Realism Leap dataset listed in `brahmand-realism-leap-manifest.json`.
+pub fn verify_realism_leap_manifest(data_root: &Path) -> Result<RealismLeapVerification, DataError> {
+    let manifest_path = data_root.join("brahmand-realism-leap-manifest.json");
+    let raw = std::fs::read_to_string(&manifest_path).map_err(|_| {
+        DataError::MissingVerifiedDataset {
+            id: "brahmand-realism-leap-manifest.json".into(),
+            path: manifest_path.display().to_string(),
+        }
+    })?;
+    let manifest: RealismLeapManifest =
+        serde_json::from_str(&raw).map_err(|e| DataError::ParseError {
+            context: "brahmand-realism-leap-manifest.json".into(),
+            detail: e.to_string(),
+        })?;
+
+    let mut total_records = 0usize;
+    let check_section = |section: &BTreeMap<String, RealismLeapEntry>,
+                         total: &mut usize|
+     -> Result<usize, DataError> {
+        for (rel, entry) in section {
+            let p = data_root.join(rel);
+            if !p.exists() {
+                return Err(DataError::MissingVerifiedDataset {
+                    id: rel.clone(),
+                    path: p.display().to_string(),
+                });
+            }
+            let actual = sha256_file_hex(&p)?;
+            if actual != entry.sha256 {
+                return Err(DataError::ChecksumMismatch {
+                    id: rel.clone(),
+                    path: p.display().to_string(),
+                    expected: entry.sha256.clone(),
+                    actual,
+                });
+            }
+            *total += entry.records;
+        }
+        Ok(section.len())
+    };
+
+    let feeds_verified = check_section(&manifest.feeds, &mut total_records)?;
+    let catalogs_verified = check_section(&manifest.catalogs, &mut total_records)?;
+    let textures_verified = check_section(&manifest.textures, &mut total_records)?;
+
+    Ok(RealismLeapVerification {
+        feeds_verified,
+        catalogs_verified,
+        textures_verified,
+        total_records,
+    })
 }

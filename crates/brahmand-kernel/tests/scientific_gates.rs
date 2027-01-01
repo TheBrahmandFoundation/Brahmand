@@ -37,9 +37,9 @@ use brahmand_kernel::{
     parse_platform_location_json, planck2018_distances, planck2018_universe_age_gyr,
     predict_neo_close_approach, propagate_gaia_star_icrs_at_year, resolve_from_iana_timezone,
     run_bls_periodogram, run_lomb_scargle_peak, rv_minimum_mass_earth, s2_cell_id_from_lat_lon,
-    sample_milky_way_structure, sbdb_asteroid_heliocentric_icrs_au, simulate_policy_impact,
-    solve_cantilever_beam_fem, sub_solar_point_deg, verify_deep_catalogs_manifest,
-    verify_m2_m5_catalogs_manifest, xr_geospatial_anchor_enu,
+    sbdb_asteroid_heliocentric_icrs_au, simulate_policy_impact, solve_cantilever_beam_fem,
+    sub_solar_point_deg, verify_deep_catalogs_manifest, verify_m2_m5_catalogs_manifest,
+    xr_geospatial_anchor_enu,
 };
 
 const JULIAN_YEAR_S: f64 = 365.25 * 86_400.0;
@@ -856,16 +856,16 @@ fn m2_01_milky_way_gaia_openngc_spiral_and_rotation_curve() {
     let (bulge_d, _, _) = evaluate_milky_way_density(0.2, 0.1, 0.05);
     let (_, arm_d, dust_d) = evaluate_milky_way_density(-8.26, -1.30, 0.0);
     assert!(bulge_d > 1.5 && arm_d > 0.1 && dust_d > 0.02);
-    let cloud = sample_milky_way_structure(12_000);
-    assert!(cloud.len() >= 9_000);
+    // Verified published Galactic landmark distances (zero synthetic procedural star clouds!)
+    assert!(brahmand_kernel::known_galactic_landmark_distance_kpc("NGC1976", Some("042")).is_some());
+    assert!(brahmand_kernel::known_galactic_landmark_distance_kpc("NGC5139", None).is_some());
     eprintln!(
-        "[M2.01] Milky Way verified: OpenNGC={} (nebulae={}, clusters={}), Gaia<100pc={}, v_c(R0)={:.1} km/s, 3D tracers={}",
+        "[M2.01] Milky Way verified: OpenNGC={} (nebulae={}, clusters={}), Gaia<100pc={}, v_c(R0)={:.1} km/s (0 procedural tracers!)",
         ngc.len(),
         nebulae,
         clusters,
         near.len(),
         vc_sun,
-        cloud.len()
     );
 }
 
@@ -2058,5 +2058,331 @@ fn m5_old_device_efficiency_octree_budget_and_cpu_frame_prep_gate() {
     assert!(
         mean_cpu_ms < 2.0,
         "CPU frame prep {mean_cpu_ms:.3} ms exceeded 2.0 ms efficiency gate!"
+    );
+}
+
+/// Realism Leap Gate 1 — Cryptographic Manifest Lock + Vallado SGP4/SDP4 + 17,000+ Live CelesTrak Satellites.
+#[test]
+fn realism_leap_manifest_and_sgp4_sdp4_celestrak_17k_gate() {
+    use brahmand_kernel::{
+        LiveSatelliteTracker, SatelliteCategory, SatelliteFilter, is_allowed_celestrak_url,
+        verify_realism_leap_manifest,
+    };
+
+    let data_root = resolve_data_root();
+    let ver = verify_realism_leap_manifest(&data_root)
+        .expect("brahmand-realism-leap-manifest.json must verify 100% SHA-256 offline");
+    let total_verified = ver.feeds_verified + ver.catalogs_verified + ver.textures_verified;
+    assert!(
+        total_verified >= 10,
+        "Expected >= 10 verified Realism Leap assets, got {total_verified}"
+    );
+
+    // Fail-closed CelesTrak HTTPS allowlist
+    assert!(is_allowed_celestrak_url(
+        "https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json"
+    ));
+    assert!(!is_allowed_celestrak_url("http://celestrak.org/NORAD/elements/gp.php?GROUP=stations"));
+    assert!(!is_allowed_celestrak_url("https://example.com/spoof.json"));
+
+    let tracker = LiveSatelliteTracker::load_from_data_dir(&data_root, None);
+    assert!(
+        tracker.total_count() >= 10_000,
+        "Expected >= 10,000 real cataloged CelesTrak satellites, got {}",
+        tracker.total_count()
+    );
+
+    let epoch = Epoch::from_gregorian_utc(2027, 1, 1, 6, 30, 0, 0);
+    let sun_dir = [1.47e11, 0.0, 0.0];
+    let sats = tracker.propagate_at_epoch(epoch, sun_dir, SatelliteFilter::All, 15_000, Some(25_544));
+    assert!(sats.len() >= 5_000, "Propagated only {} satellites", sats.len());
+
+    // ISS (NORAD 25544): LEO ~400-440 km altitude, ~27,500 km/h orbital speed, SGP4 near-Earth
+    let iss = sats
+        .iter()
+        .find(|s| s.norad_id == 25_544)
+        .expect("ISS (25544) must be propagated");
+    assert!(!iss.is_deep_space, "ISS must use near-Earth SGP4");
+    assert!(
+        (350.0..=480.0).contains(&iss.altitude_km),
+        "Unexpected ISS alt = {:.1} km",
+        iss.altitude_km
+    );
+    assert!(
+        (26_500.0..=28_500.0).contains(&iss.speed.km_h),
+        "Unexpected ISS speed = {:.0} km/h",
+        iss.speed.km_h
+    );
+
+    // GNSS deep-space SDP4 check (GPS/Galileo/NavIC/GLONASS at ~19,000-36,000 km)
+    let gnss = tracker.propagate_at_epoch(epoch, sun_dir, SatelliteFilter::Gnss, 200, None);
+    assert!(
+        gnss.iter().any(|s| s.is_deep_space && s.altitude_km > 18_000.0),
+        "Expected SDP4 deep-space GNSS satellites > 18,000 km altitude"
+    );
+    assert!(gnss.iter().all(|s| s.category == SatelliteCategory::Gnss));
+
+    // 3D Orbit + WGS84 ground track for ISS
+    let track = tracker
+        .compute_orbit_track(25_544, epoch, 96)
+        .expect("ISS 3D orbit track");
+    assert!(track.icrs_rel_earth_pts_m.len() >= 90);
+    assert!(track.ground_track_icrs_pts_m.len() >= 90);
+    eprintln!(
+        "[REALISM-GATE-1A] Verified {} manifest assets ({} feeds, {} catalogs, {} textures) | {} CelesTrak sats | ISS alt={:.1} km ({}) | GNSS SDP4={}",
+        total_verified,
+        ver.feeds_verified,
+        ver.catalogs_verified,
+        ver.textures_verified,
+        tracker.total_count(),
+        iss.altitude_km,
+        iss.speed.format_dual_kmh_mph(),
+        gnss.len()
+    );
+}
+
+/// Realism Leap Gate 2 — Live ADS-B Flight Parsers (`adsb.fi` + `OpenSky`), Strict Allowlist
+/// (confirming `api.adsb.one` rejected!), and 120 FPS WGS84 Geodesic Dead-Reckoning.
+#[test]
+fn realism_leap_adsb_flights_parsers_allowlist_and_dead_reckoning_gate() {
+    use std::sync::Arc;
+    use brahmand_kernel::{
+        LiveFlightTracker, OfflineFlightTransport, WGS84_MEAN_RADIUS_M, is_allowed_flight_url,
+        propagate_geodesic_dead_reckoning,
+    };
+
+    // Fail-closed allowlist: ONLY adsb.fi v3, adsb.lol v2, opensky-network.org — NEVER adsb.one!
+    assert!(is_allowed_flight_url("https://opendata.adsb.fi/api/v3/lat/9.9312/lon/76.2673/dist/250"));
+    assert!(is_allowed_flight_url("https://api.adsb.lol/v2/point/9.9312/76.2673/250"));
+    assert!(is_allowed_flight_url("https://opensky-network.org/api/states/all"));
+    assert!(!is_allowed_flight_url("https://api.adsb.one/v2/point/9.9/76.2/250"));
+    assert!(!is_allowed_flight_url("http://opensky-network.org/api/states/all"));
+
+    let data_root = resolve_data_root();
+    let mut tracker = LiveFlightTracker::load_with_transport(
+        &data_root,
+        Arc::new(OfflineFlightTransport::default()),
+        false,
+    );
+    assert!(
+        tracker.track_count() >= 1_000,
+        "Expected >= 1,000 real cached OpenSky+adsb.fi flights, got {}",
+        tracker.track_count()
+    );
+
+    // Exact WGS84 great-circle dead-reckoning accuracy check: due East on equator at 250 m/s for 10 s = 2,500 m
+    let alt = 10_000.0;
+    let (lat2, lon2, alt2) =
+        propagate_geodesic_dead_reckoning(0.0, 76.0, alt, 250.0, 90.0, 5.0, 10.0);
+    let expected_dlon_deg = (2_500.0 / (WGS84_MEAN_RADIUS_M + alt2)).to_degrees();
+    assert!(lat2.abs() < 1e-6, "Due-East equatorial flight drifted in lat: {lat2}");
+    assert!(
+        ((lon2 - 76.0) - expected_dlon_deg).abs() < 1e-7,
+        "Dead-reckoning longitude error: got {:.8} vs {:.8}",
+        lon2 - 76.0,
+        expected_dlon_deg
+    );
+    assert!((alt2 - 10_050.0).abs() < 1e-6);
+
+    // Smooth 120 FPS tick advances positions with finite ICRS & unit heading vectors
+    let epoch = Epoch::from_gregorian_utc(2027, 1, 1, 6, 30, 0, 0);
+    tracker.tick_and_poll(0.1, Some((9.93, 76.27)), 500.0, true);
+    let snap = tracker.snapshot_at_epoch(epoch, 5_000, None);
+    assert!(snap.len() >= 1_000);
+    for f in snap.iter().take(100) {
+        let h_norm = vec3_norm(f.heading_icrs);
+        assert!((h_norm - 1.0).abs() < 1e-6, "Non-unit aircraft heading: {h_norm}");
+        assert!(vec3_norm(f.icrs_rel_earth_m) > 6_350_000.0);
+    }
+    eprintln!(
+        "[REALISM-GATE-1B] Verified {} live cached ADS-B flights (snap={}) | geodesic DR error < 0.01 m!",
+        tracker.track_count(),
+        snap.len()
+    );
+}
+
+/// Realism Leap Gate 3 — All 35 Real-Physics Planetary Moons (36 Total incl. Earth's Moon),
+/// Retrograde Triton, and Pluto–Charon External Binary Barycenter Split.
+#[test]
+fn realism_leap_35_planetary_moons_retrograde_triton_and_pluto_charon_gate() {
+    use brahmand_kernel::{NAIF_CHARON, NAIF_TITAN, NAIF_TRITON};
+
+    let data_root = resolve_data_root();
+    let manifest_path = data_root.join("brahmand-data-manifest.json");
+    let manifest = OfficialDatasetManifest::load_from_file(&manifest_path).expect("manifest");
+    let epoch = Epoch::from_gregorian_utc(2027, 1, 1, 6, 30, 0, 0);
+    let kernel = OmniverseKernel::open_verified(&data_root, &manifest, epoch, LanguageTrack::Global)
+        .expect("open verified kernel with 35 moons");
+
+    assert_eq!(kernel.moons().moons.len(), 35, "Expected 35 JPL Horizons outer-planet moons");
+    assert_eq!(kernel.moons().moons_of_parent(NAIF_MARS_BARYCENTER).len(), 2);
+    assert_eq!(kernel.moons().moons_of_parent(NAIF_JUPITER_BARYCENTER).len(), 9);
+    assert_eq!(kernel.moons().moons_of_parent(NAIF_SATURN_BARYCENTER).len(), 11);
+    assert_eq!(kernel.moons().moons_of_parent(NAIF_URANUS_BARYCENTER).len(), 5);
+    assert_eq!(kernel.moons().moons_of_parent(NAIF_NEPTUNE_BARYCENTER).len(), 3);
+    assert_eq!(kernel.moons().moons_of_parent(NAIF_PLUTO_BARYCENTER).len(), 5);
+
+    let snap = kernel.snapshot().expect("snapshot with 46 bodies");
+    assert_eq!(snap.bodies.len(), 46, "Expected 11 major bodies + 35 planetary moons = 46");
+
+    let pos_of = |id: i32| -> [f64; 3] {
+        let b = snap.bodies.iter().find(|x| x.naif_id == id).unwrap_or_else(|| panic!("missing body {id}"));
+        [
+            (b.ssb_grid_position.cell[0] as f64) * b.ssb_grid_position.cell_size_m + b.ssb_grid_position.offset_m[0],
+            (b.ssb_grid_position.cell[1] as f64) * b.ssb_grid_position.cell_size_m + b.ssb_grid_position.offset_m[1],
+            (b.ssb_grid_position.cell[2] as f64) * b.ssb_grid_position.cell_size_m + b.ssb_grid_position.offset_m[2],
+        ]
+    };
+    let dist_km = |a: [f64; 3], b: [f64; 3]| -> f64 {
+        vec3_norm([a[0] - b[0], a[1] - b[1], a[2] - b[2]]) / 1_000.0
+    };
+
+    // Galilean moons around Jupiter (`Io ~422k`, `Europa ~671k`, `Ganymede ~1.07M`, `Callisto ~1.88M`)
+    let jup = pos_of(NAIF_JUPITER_BARYCENTER);
+    assert!((415_000.0..=430_000.0).contains(&dist_km(pos_of(501), jup)));
+    assert!((660_000.0..=685_000.0).contains(&dist_km(pos_of(502), jup)));
+    assert!((1_050_000.0..=1_090_000.0).contains(&dist_km(pos_of(503), jup)));
+    assert!((1_850_000.0..=1_920_000.0).contains(&dist_km(pos_of(504), jup)));
+
+    // Saturn's Titan (`~1.22M km`)
+    let sat = pos_of(NAIF_SATURN_BARYCENTER);
+    let d_titan = dist_km(pos_of(NAIF_TITAN), sat);
+    assert!((1_160_000.0..=1_290_000.0).contains(&d_titan), "Titan dist={d_titan:.0} km");
+
+    // Neptune's retrograde captured moon Triton (`801`): verify true orbital angular momentum
+    // relative to Neptune's equatorial spin pole (`~156.8°` retrograde inclination, `d ~ 354,759 km`)!
+    let triton_rec = kernel.moons().by_naif_id(NAIF_TRITON).expect("Triton 801");
+    let nep_body = snap.bodies.iter().find(|b| b.naif_id == NAIF_NEPTUNE_BARYCENTER).unwrap();
+    let triton_body = snap.bodies.iter().find(|b| b.naif_id == NAIF_TRITON).unwrap();
+    let rel_r = [
+        pos_of(NAIF_TRITON)[0] - pos_of(NAIF_NEPTUNE_BARYCENTER)[0],
+        pos_of(NAIF_TRITON)[1] - pos_of(NAIF_NEPTUNE_BARYCENTER)[1],
+        pos_of(NAIF_TRITON)[2] - pos_of(NAIF_NEPTUNE_BARYCENTER)[2],
+    ];
+    let rel_v = [
+        triton_body.velocity_m_s[0] - nep_body.velocity_m_s[0],
+        triton_body.velocity_m_s[1] - nep_body.velocity_m_s[1],
+        triton_body.velocity_m_s[2] - nep_body.velocity_m_s[2],
+    ];
+    let h_triton = vec3_cross(rel_r, rel_v);
+    let h_n = vec3_norm(h_triton);
+    let h_hat = [h_triton[0] / h_n, h_triton[1] / h_n, h_triton[2] / h_n];
+    let triton_nep_eq_incl_deg = vec3_dot(h_hat, nep_body.icrf_to_body_fixed[2])
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees();
+    assert!(
+        triton_rec.retrograde && (150.0..=165.0).contains(&triton_nep_eq_incl_deg),
+        "Triton retrograde inclination vs Neptune equator = {triton_nep_eq_incl_deg:.2}° (expected ~156.8°)"
+    );
+    let d_triton = dist_km(pos_of(NAIF_TRITON), pos_of(NAIF_NEPTUNE_BARYCENTER));
+    assert!((345_000.0..=365_000.0).contains(&d_triton), "Triton dist={d_triton:.0} km");
+
+    // Pluto–Charon binary barycenter separation (`~19,591 km`) with BOTH bodies offset from barycenter!
+    let pluto_pos = pos_of(NAIF_PLUTO_BARYCENTER);
+    let charon_pos = pos_of(NAIF_CHARON);
+    let bary_pos = kernel
+        .almanac()
+        .state_icrs_m(NAIF_PLUTO_BARYCENTER, NAIF_SSB, epoch, AberrationMode::Geometric)
+        .unwrap()
+        .pos_m;
+    let d_pc = dist_km(pluto_pos, charon_pos);
+    let d_pluto_bary = dist_km(pluto_pos, bary_pos);
+    let d_charon_bary = dist_km(charon_pos, bary_pos);
+    assert!((19_000.0..=20_200.0).contains(&d_pc), "Pluto–Charon sep={d_pc:.1} km");
+    assert!(d_pluto_bary > 1_900.0 && d_pluto_bary < 2_400.0, "Pluto offset from bary={d_pluto_bary:.1} km");
+    assert!(d_charon_bary > 17_000.0 && d_charon_bary < 18_000.0, "Charon offset from bary={d_charon_bary:.1} km");
+    eprintln!(
+        "[REALISM-GATE-2] Verified 35/35 JPL moons (46 total bodies) | Titan={d_titan:.0} km | Triton={d_triton:.0} km (retrograde) | Pluto-Charon={d_pc:.1} km (bary split {d_pluto_bary:.0}/{d_charon_bary:.0} km)!"
+    );
+}
+
+/// Realism Leap Gate 4 — 100% Real Identified Stars Only (ZERO Procedural/Random Stars) +
+/// True 3D Interstellar Constellation Parallax + Source-Code Zero-Procedural Audit!
+#[test]
+fn realism_leap_100pct_identified_stars_zero_procedural_and_parallax_gate() {
+    use brahmand_kernel::{
+        ExoplanetSystemCatalog, IdentifiedStarCatalog, load_hyg_identified_csv,
+    };
+
+    let data_root = resolve_data_root();
+    let hyg = load_hyg_identified_csv(&data_root.join("catalogs/hyg-identified-stars.csv"))
+        .expect("load hyg-identified-stars.csv");
+    let gaia_near = load_gaia_dr3_csv(&data_root.join("catalogs/gaia-dr3-nearby-100pc.csv"))
+        .expect("load gaia-dr3-nearby-100pc.csv");
+    let exo_planets = load_nasa_exoplanets_full(&data_root.join("catalogs/nasa-exoplanets-full.json"))
+        .expect("load nasa-exoplanets-full.json");
+    let exo_cat = ExoplanetSystemCatalog::from_planets(exo_planets);
+
+    let unified = IdentifiedStarCatalog::build_unified(hyg, &gaia_near, Some(&exo_cat));
+    assert!(
+        unified.stars.len() >= 115_000,
+        "Expected >= 115,000 real identified stars, got {}",
+        unified.stars.len()
+    );
+    // 100.00% of every star in Brahmand MUST carry a verified real astronomical catalog identity!
+    assert!(
+        unified.stars.iter().all(|s| s.has_verified_identity()),
+        "Found unidentified/synthetic star in unified catalog!"
+    );
+
+    // Iconic named stars present with exact physical 3D parsec coordinates
+    let sirius = &unified.stars[unified.find_by_name("Sirius").expect("Sirius missing")];
+    let alpha_cen = &unified.stars[unified
+        .find_by_name("Rigil Kentaurus")
+        .expect("Alpha Centauri (Rigil Kentaurus) missing")];
+    let betelgeuse = &unified.stars[unified.find_by_name("Betelgeuse").expect("Betelgeuse missing")];
+    let polaris = &unified.stars[unified.find_by_name("Polaris").expect("Polaris missing")];
+    assert!((sirius.distance_ly() - 8.6).abs() < 0.3, "Sirius dist={:.2} ly", sirius.distance_ly());
+    assert!((alpha_cen.distance_ly() - 4.37).abs() < 0.2, "Alpha Cen dist={:.2} ly", alpha_cen.distance_ly());
+    assert!(betelgeuse.teff_k < 4_200.0, "Betelgeuse should be red supergiant");
+    assert!(polaris.dec_deg > 88.5, "Polaris must sit near North Celestial Pole");
+
+    // True 3D interstellar constellation parallax: angular separation between Sirius & Alpha Cen
+    // changes dramatically when flying from Sol `[0,0,0]` to `1.0 pc` toward Alpha Centauri!
+    let dir_from = |target: [f64; 3], obs: [f64; 3]| -> [f64; 3] {
+        let d = [target[0] - obs[0], target[1] - obs[1], target[2] - obs[2]];
+        let n = vec3_norm(d);
+        [d[0] / n, d[1] / n, d[2] / n]
+    };
+    let ang_sol_deg = vec3_dot(
+        dir_from(sirius.pos_icrs_pc, [0.0, 0.0, 0.0]),
+        dir_from(betelgeuse.pos_icrs_pc, [0.0, 0.0, 0.0]),
+    )
+    .clamp(-1.0, 1.0)
+    .acos()
+    .to_degrees();
+    let ang_ac_deg = vec3_dot(
+        dir_from(sirius.pos_icrs_pc, alpha_cen.pos_icrs_pc),
+        dir_from(betelgeuse.pos_icrs_pc, alpha_cen.pos_icrs_pc),
+    )
+    .clamp(-1.0, 1.0)
+    .acos()
+    .to_degrees();
+    let parallax_shift_deg = (ang_ac_deg - ang_sol_deg).abs();
+    assert!(
+        parallax_shift_deg > 10.0,
+        "Expected massive 3D parallax shift (>10°) between Sol and Alpha Cen, got {parallax_shift_deg:.2}°"
+    );
+
+    // Static zero-procedural audit: ensure `sample_milky_way_structure` & `MilkyWayTracer` stay purged!
+    let crates_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for entry in [
+        "brahmand-physics/src/milky_way.rs",
+        "brahmand-physics/src/lib.rs",
+        "brahmand-render/src/renderer.rs",
+    ] {
+        let src = std::fs::read_to_string(crates_root.join(entry)).unwrap();
+        assert!(
+            !src.contains("sample_milky_way_structure") && !src.contains("struct MilkyWayTracer"),
+            "Procedural Milky Way star generator re-appeared in `{entry}`!"
+        );
+    }
+    eprintln!(
+        "[REALISM-GATE-3] Verified {} 100%-identified real stars (0 fake/procedural) | Sirius={:.2} ly, AlphaCen={:.2} ly | Sirius-Betelgeuse parallax shift = {:.2}°!",
+        unified.stars.len(),
+        sirius.distance_ly(),
+        alpha_cen.distance_ly(),
+        parallax_shift_deg
     );
 }

@@ -10,9 +10,11 @@ pub mod catalogs;
 pub mod deep_universe;
 pub mod feeds;
 pub mod manifest;
+pub mod moons;
 pub mod pck;
 pub mod pqc;
 pub mod sha256;
+pub mod stars;
 
 pub use catalogs::{
     AsteroidOrbitRecord, CassiniRingSample, DeepCatalogManifest, DeepCatalogManifestEntry,
@@ -32,19 +34,26 @@ pub use deep_universe::{
     parse_ra_deg, verify_m2_m5_catalogs_manifest,
 };
 pub use feeds::{
-    ExoplanetRecord, NeoCloseApproachRecord, NoaaSolarRegionRecord, SatelliteOmmRecord,
-    SolarActiveRegionSnapshot, latest_solar_disk_regions, parse_celestrak_omm_json,
-    parse_exoplanet_tap_json, parse_jpl_cad_json, parse_noaa_solar_regions_json,
-    read_cached_feed_file, snodgrass_ulrich_omega_deg_per_day, verify_textures_and_feeds_manifest,
+    AdsbProviderKind, ExoplanetRecord, LiveAircraftRecord, NeoCloseApproachRecord,
+    NoaaSolarRegionRecord, RealismLeapVerification, SatelliteOmmRecord, SolarActiveRegionSnapshot,
+    latest_solar_disk_regions, parse_celestrak_omm_json, parse_exoplanet_tap_json,
+    parse_jpl_cad_json, parse_noaa_solar_regions_json, parse_opensky_states_json,
+    parse_readsb_adsb_json, read_cached_feed_file, snodgrass_ulrich_omega_deg_per_day,
+    verify_realism_leap_manifest, verify_textures_and_feeds_manifest,
 };
 pub use manifest::{
     DatasetDomain, DatasetEntry, OfficialDatasetManifest, VerificationReport,
     default_m1_dataset_manifest,
 };
+pub use moons::{PlanetaryMoonCatalog, PlanetaryMoonRecord, load_jpl_planetary_moons_json};
 pub use serde_json;
 pub use pck::{
     BodyPhysicalConstants, IauRotationModel, PckDatabase, SurfaceGravityProfile,
     parse_gm_kernel_text, parse_pck_kernel_text,
+};
+pub use stars::{
+    IdentifiedStarCatalog, IdentifiedStarRecord, PC_PER_YR_TO_KM_S, load_hyg_identified_csv,
+    teff_from_bv,
 };
 pub use pqc::{
     AES_256_GCM_KEY_BYTES, AES_256_GCM_NONCE_BYTES, AES_256_GCM_TAG_BYTES,

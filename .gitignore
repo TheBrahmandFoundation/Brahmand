@@ -120,3 +120,4 @@ scratch/
 data/naif/*.bsp
 data/naif/**/*.bsp
 data/catalogs/*.gz
+data/catalogs/hygdata_v*.csv

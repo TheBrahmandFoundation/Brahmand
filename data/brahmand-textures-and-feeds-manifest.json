@@ -25,8 +25,8 @@
       "bytes": 872555
     },
     "milky_way.jpg": {
-      "sha256": "ec2240e6f3784d962ab81609b228bfd470e87c86d1fed5e99134d4cd3de24239",
-      "bytes": 251454
+      "sha256": "2abcc3d6dd3240da40fa085eedb9fbe16262790728a7049ce883b74121c40de8",
+      "bytes": 45861
     },
     "moon.jpg": {
       "sha256": "2764ba6535ea0481a062846ee033cc7a909dae05b31a8fd13f3e98f3a7fd92bd",
@@ -59,8 +59,8 @@
   },
   "feeds": {
     "celestrak-stations.json": {
-      "sha256": "ba2b840803102474f520fe8af99f7460533e42dfecd7a8fc6529fa724ac6adbc",
-      "bytes": 7151
+      "sha256": "4328411dceec976fc533a7d7ead61dc812ba8500358d96165781c67ad79330ae",
+      "bytes": 7594
     },
     "jpl-cneos-cad.json": {
       "sha256": "4a95c760ea2bf79aa454ba0d2998690dec7f771ab9e4f523a8d4923c9043ea3c",

@@ -18,6 +18,8 @@ struct FrameUniforms {
     viewport_px: vec4<f32>,
     /// Camera position relative to Sun in ICRS AU (xyz), asteroid_visibility / cosmic_scale (w)
     cam_rel_sun_au: vec4<f32>,
+    /// Camera 3D ICRS position in parsecs relative to Sol (xyz), diffuse starless Milky Way opacity (w)
+    cam_pos_pc_fade: vec4<f32>,
 };
 
 struct SolarUniforms {
@@ -214,7 +216,7 @@ fn sky_fs(in: SkyVsOut) -> @location(0) vec4<f32> {
     let v = clamp(acos(clamp(gal.z, -1.0, 1.0)) / PI, 0.001, 0.999);
     let milky = textureSample(sky_tex, linear_sampler, vec2<f32>(u, v)).rgb;
 
-    var color = pow(max(milky, vec3<f32>(0.0)), vec3<f32>(1.15)) * 0.92;
+    var color = pow(max(milky, vec3<f32>(0.0)), vec3<f32>(1.18)) * (0.78 * frame.cam_pos_pc_fade.w);
 
     // Physical additive distant solar glare in space (subtle so close-up Sun corona shines cleanly)
     let sun_dir = normalize(frame.sun_dir_time.xyz);
@@ -1052,10 +1054,20 @@ fn billboard_corner(vid: u32) -> vec2<f32> {
 @vertex
 fn star_vs(@builtin(vertex_index) vid: u32, inst: PointInstIn) -> PointVsOut {
     var out: PointVsOut;
-    let dir = normalize(inst.pos_size.xyz);
     let corner = billboard_corner(vid);
     out.quad_uv = corner;
 
+    // True 3D parsec-space camera-relative vector (`inst.pos_size.xyz = star_pos_pc`, `w = M_V`)!
+    let rel_pc = inst.pos_size.xyz - frame.cam_pos_pc_fade.xyz;
+    let dist_pc = length(rel_pc);
+    // Discard star dot if within 1 AU (rendered as a resolved boiling 3D star sphere instead!)
+    if (dist_pc <= 0.000005) {
+        out.clip_pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+        out.color = vec4<f32>(0.0);
+        return out;
+    }
+
+    let dir = rel_pc / dist_pc;
     let z = dot(dir, frame.cam_forward.xyz);
     if (z <= 0.01) {
         out.clip_pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
@@ -1063,7 +1075,17 @@ fn star_vs(@builtin(vertex_index) vid: u32, inst: PointInstIn) -> PointVsOut {
         return out;
     }
 
-    var vis: f32 = 1.0;
+    // Exact Pogson inverse-square law: V_app = M_V + 5 * log10(dist_pc / 10)
+    // 5 / ln(10) = 2.1714724095
+    let abs_mag = inst.pos_size.w;
+    let v_app = abs_mag + 2.17147241 * log(max(dist_pc, 0.00001) * 0.1);
+    if (v_app > 10.6) {
+        out.clip_pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+        out.color = vec4<f32>(0.0);
+        return out;
+    }
+
+    var vis: f32 = inst.color_alpha.a;
     if (frame.cam_up.w > 0.5) {
         let zenith = normalize(frame.zenith_sun.xyz);
         let elev = dot(dir, zenith);
@@ -1074,17 +1096,27 @@ fn star_vs(@builtin(vertex_index) vid: u32, inst: PointInstIn) -> PointVsOut {
         }
         let airmass = 1.0 / max(elev + 0.08, 0.08);
         let day_factor = smoothstep(-0.22, 0.14, frame.zenith_sun.w);
-        vis = (1.0 - day_factor * 0.99) * exp(-0.18 * (airmass - 1.0));
+        vis *= (1.0 - day_factor * 0.99) * exp(-0.18 * (airmass - 1.0));
     }
+
+    let mag_c = clamp(v_app, -4.5, 10.6);
+    let flux = clamp(pow(10.0, -0.34 * (mag_c - 1.8)), 0.08, 2.6);
+    let size_px = clamp(1.15 + clamp(6.6 - mag_c, 0.0, 10.5) * 0.44, 1.05, 6.2);
+    let alpha = clamp(0.18 + clamp(7.8 - mag_c, 0.0, 11.5) * 0.085, 0.10, 0.98) * vis;
 
     let fov_tan = frame.cam_forward.w;
     let aspect = frame.cam_right.w;
     let ndc_x = dot(dir, frame.cam_right.xyz) / (z * fov_tan * aspect);
     let ndc_y = dot(dir, frame.cam_up.xyz) / (z * fov_tan);
 
-    let radius_ndc = inst.pos_size.w * vec2<f32>(frame.viewport_px.z, frame.viewport_px.w);
+    let radius_ndc = size_px * vec2<f32>(frame.viewport_px.z, frame.viewport_px.w);
     out.clip_pos = vec4<f32>(ndc_x + corner.x * radius_ndc.x, ndc_y + corner.y * radius_ndc.y, 0.000001, 1.0);
-    out.color = vec4<f32>(inst.color_alpha.rgb, inst.color_alpha.a * vis);
+    out.color = vec4<f32>(
+        min(inst.color_alpha.r * flux, 2.2),
+        min(inst.color_alpha.g * flux, 2.2),
+        min(inst.color_alpha.b * flux, 2.2),
+        alpha
+    );
     return out;
 }
 
@@ -1170,4 +1202,92 @@ fn point_fs(in: PointVsOut) -> @location(0) vec4<f32> {
     let falloff = exp(-r2 * 4.2);
     let col = in.color.rgb * falloff;
     return vec4<f32>(col, clamp(in.color.a * falloff, 0.0, 1.0));
+}
+
+// =========================================================================
+// PASS 7: LIVE SATELLITE DIAMONDS & HEADING-ORIENTED LIVE ADS-B AIRCRAFT
+// =========================================================================
+struct MarkerInstIn {
+    @location(0) pos_size: vec4<f32>,
+    @location(1) color_kind: vec4<f32>,
+    @location(2) heading_alpha: vec4<f32>,
+};
+
+struct MarkerVsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) quad_uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) kind: f32,
+};
+
+@vertex
+fn marker_vs(@builtin(vertex_index) vid: u32, inst: MarkerInstIn) -> MarkerVsOut {
+    var out: MarkerVsOut;
+    let corner = billboard_corner(vid);
+    out.quad_uv = corner;
+    out.kind = inst.color_kind.w;
+
+    let clip = frame.view_proj * vec4<f32>(inst.pos_size.xyz, 1.0);
+    if (clip.w <= 0.0 || inst.heading_alpha.w <= 0.002) {
+        out.clip_pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+        out.color = vec4<f32>(0.0);
+        return out;
+    }
+    let ndc = clip.xyz / clip.w;
+    if (abs(ndc.x) > 1.15 || abs(ndc.y) > 1.15) {
+        out.clip_pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+        out.color = vec4<f32>(0.0);
+        return out;
+    }
+
+    var off_px = corner * inst.pos_size.w;
+    if (inst.color_kind.w > 0.5) {
+        // Rotate aircraft chevron quad so +Y aligns with true live ground-track heading on screen!
+        let hx = dot(inst.heading_alpha.xyz, frame.cam_right.xyz);
+        let hy = dot(inst.heading_alpha.xyz, frame.cam_up.xyz);
+        let hlen = max(length(vec2<f32>(hx, hy)), 1e-4);
+        let dir2 = vec2<f32>(hx / hlen, hy / hlen);
+        let perp2 = vec2<f32>(dir2.y, -dir2.x);
+        off_px = (perp2 * corner.x + dir2 * corner.y) * inst.pos_size.w;
+    }
+    let off_ndc = off_px * vec2<f32>(frame.viewport_px.z * 2.0, frame.viewport_px.w * 2.0);
+    out.clip_pos = vec4<f32>(ndc.x + off_ndc.x, ndc.y + off_ndc.y, ndc.z, 1.0);
+    out.color = vec4<f32>(inst.color_kind.rgb, inst.heading_alpha.w);
+    return out;
+}
+
+@fragment
+fn marker_fs(in: MarkerVsOut) -> @location(0) vec4<f32> {
+    let uv = in.quad_uv;
+    if (in.kind > 0.5) {
+        // Crisp aviation swept-wing chevron pointing toward +Y (live true heading!)
+        let ax = abs(uv.x);
+        let y = uv.y;
+        // Fuselage spine
+        let fuselage = smoothstep(0.18, 0.08, ax) * smoothstep(-0.78, -0.58, y) * smoothstep(0.92, 0.72, y);
+        // Swept main wings
+        let wing_y = 0.25 - ax * 0.65;
+        let wings = smoothstep(0.19, 0.08, abs(y - wing_y)) * smoothstep(0.88, 0.72, ax) * smoothstep(-0.02, 0.08, ax);
+        // Tail horizontal stabilizer
+        let tail_y = -0.56 - ax * 0.28;
+        let tail = smoothstep(0.12, 0.05, abs(y - tail_y)) * smoothstep(0.38, 0.26, ax);
+        let mask = clamp(max(max(fuselage, wings), tail), 0.0, 1.0);
+        if (mask < 0.06) {
+            discard;
+        }
+        let col = mix(in.color.rgb, vec3<f32>(1.0, 1.0, 1.0), fuselage * 0.35);
+        return vec4<f32>(col, clamp(mask * in.color.a, 0.0, 1.0));
+    } else {
+        // Crisp glowing satellite diamond + subtle solar-array glint wings
+        let diamond = abs(uv.x) + abs(uv.y);
+        let core = 1.0 - smoothstep(0.24, 0.52, diamond);
+        let wings = (1.0 - smoothstep(0.08, 0.18, abs(uv.y))) * (1.0 - smoothstep(0.45, 0.88, abs(uv.x))) * 0.68;
+        let halo = exp(-dot(uv, uv) * 4.5) * 0.48;
+        let alpha = clamp((max(core, wings) + halo) * in.color.a, 0.0, 1.0);
+        if (alpha < 0.03) {
+            discard;
+        }
+        let col = mix(in.color.rgb, vec3<f32>(1.0, 1.0, 1.0), core * 0.45);
+        return vec4<f32>(col, alpha);
+    }
 }

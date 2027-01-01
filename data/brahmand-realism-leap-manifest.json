@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "generated_utc": "2027-01-01T05:37:50Z",
+  "feeds": {
+    "feeds/celestrak-stations.json": {
+      "sha256": "4328411dceec976fc533a7d7ead61dc812ba8500358d96165781c67ad79330ae",
+      "bytes": 7594,
+      "records": 18,
+      "url": "https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json",
+      "license": "Public Domain / Open NORAD GP via CelesTrak"
+    },
+    "feeds/celestrak-gnss.json": {
+      "sha256": "6c2cc38c0477c6153f297293f8354cf893a65d1c97626f4fb991040c4fc5b6e0",
+      "bytes": 64339,
+      "records": 156,
+      "url": "https://celestrak.org/NORAD/elements/gp.php?GROUP=gnss&FORMAT=json",
+      "license": "Public Domain / Open NORAD GP via CelesTrak"
+    },
+    "feeds/celestrak-weather.json": {
+      "sha256": "02bbe55b880e57c76b8eba6e6d9081bf9083aefc78c196771b348e7cb9b5fcbd",
+      "bytes": 30458,
+      "records": 74,
+      "url": "https://celestrak.org/NORAD/elements/gp.php?GROUP=weather&FORMAT=json",
+      "license": "Public Domain / Open NORAD GP via CelesTrak"
+    },
+    "feeds/celestrak-active.json": {
+      "sha256": "97f7fb1be3f2c820ce5f2747e1c6e3f87d42b19446a9e5203f97d09be19ff974",
+      "bytes": 7117853,
+      "records": 17018,
+      "url": "https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=json",
+      "license": "Public Domain / Open NORAD GP via CelesTrak"
+    },
+    "feeds/adsb-regional-sample.json": {
+      "sha256": "100b1ee829ef91648b59f30df44bf34e6c07e8d363fc8238b36813948aa73a1b",
+      "bytes": 13764,
+      "records": 20,
+      "url": "https://opendata.adsb.fi/api/v3/lat/9.9312/lon/76.2673/dist/250",
+      "license": "Open Community ADS-B (non-commercial / ODbL-1.0)"
+    },
+    "feeds/opensky-global-sample.json": {
+      "sha256": "b7fea1ee5102c840ed110e255c733aea56ced27056f46a897c74902c723b55b5",
+      "bytes": 645976,
+      "records": 4934,
+      "url": "https://opensky-network.org/api/states/all",
+      "license": "OpenSky Network (Research / Non-Commercial Open Data)"
+    }
+  },
+  "catalogs": {
+    "catalogs/hyg-identified-stars.csv": {
+      "sha256": "1a9e8e04bb3f09aa1482146b8196560a934d5cb19c45db6f6d7be35235ea1c26",
+      "bytes": 18602171,
+      "records": 119625,
+      "url": "https://www.astronexus.com/downloads/catalogs/hygdata_v42.csv.gz",
+      "license": "CC BY-SA 4.0 (David Nash / AstroNexus HYG Database)"
+    },
+    "catalogs/jpl-planetary-moons.json": {
+      "sha256": "d82f2ed5e4b5052f1be358e9e759a9fa73686b8e69b2086dc9b86754a00390e7",
+      "bytes": 27294,
+      "records": 35,
+      "url": "https://ssd.jpl.nasa.gov/api/horizons.api",
+      "license": "Public Domain (NASA/JPL Horizons & SSD)"
+    }
+  },
+  "textures": {
+    "textures/milky_way.jpg": {
+      "sha256": "2abcc3d6dd3240da40fa085eedb9fbe16262790728a7049ce883b74121c40de8",
+      "bytes": 45861,
+      "url": "https://assets.science.nasa.gov/dynamicimage/assets/science/cds/svs/a000000/a004800/a004851/milkyway_2020_4k_gal_print.jpg",
+      "license": "Public Domain (NASA/GSFC SVS #4851 \u2014 Gaia DR2 Starless Diffuse Milky Way)"
+    },
+    "textures/pluto.jpg": {
+      "sha256": "3b1e53d13d699f11f7519f2d9d4a96d123bb01172612cde9336ed6f9d2d5b863",
+      "bytes": 384049,
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Cpmap_cyl_PS717_HR_180.jpg?width=2048",
+      "license": "NASA/JHUAPL/SwRI New Horizons (Public Domain)"
+    },
+    "textures/moons/charon.jpg": {
+      "sha256": "47ba2a81a394cb6c1186b958833d55551539d82478ba967ddc2972201f7af3a9",
+      "bytes": 399275,
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Charon_Topographic_Map_NASA_PIA19866.jpg?width=2048",
+      "license": "NASA/JHUAPL/SwRI New Horizons PIA19866 (Public Domain)"
+    },
+    "textures/moons/io.jpg": {
+      "sha256": "e5abf2d562dd639515596738df071f55382875bccb3bcd3e39a9b38d0954851e",
+      "bytes": 1045373,
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Mosaic_of_Io.jpg?width=2048",
+      "license": "NASA/JPL/USGS Galileo+Voyager (Public Domain)"
+    },
+    "textures/moons/europa.jpg": {
+      "sha256": "f3b1c4428ee6fd40957925745803f7bef38243b901ca95aaef2df2e87eb3ea40",
+      "bytes": 3539236,
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Europa_USGS_map.jpg?width=2048",
+      "license": "NASA/JPL/USGS Galileo+Voyager (Public Domain)"
+    },
+    "textures/moons/ganymede.jpg": {
+      "sha256": "34a7db5afb1f2db0e072fb573cd6275ca23add54a707503cf812447037090d65",
+      "bytes": 2534463,
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Ganymede_USGS_map.jpg?width=2048",
+      "license": "NASA/JPL/USGS Galileo+Voyager (Public Domain)"
+    },
+    "textures/moons/callisto.jpg": {
+      "sha256": "742783dcbfedab7b429e7d6be66a067d6ae6c399cffa7cbe952c9e121c0d7ad4",
+      "bytes": 2685113,
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Callisto_USGS_map.jpg?width=2048",
+      "license": "NASA/JPL/USGS Galileo+Voyager (Public Domain)"
+    },
+    "textures/moons/dione.jpg": {
+      "sha256": "94a0bb79d9ef5fff2e03e8c6e8d0526fb06b44a5dd5bff6d37f4298c7a8f7d98",
+      "bytes": 2393051,
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Dione_Color_Map.jpg?width=2048",
+      "license": "NASA/JPL-Caltech/SSI/LPI Cassini PIA18434 (Public Domain)"
+    },
+    "textures/moons/enceladus.jpg": {
+      "sha256": "2684b7b84fb6554e46551ac41286150c9b231ffb3107c510043bbdeb7cc69b3d",
+      "bytes": 3213699,
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Enceladus_Color_Map.jpg?width=2048",
+      "license": "NASA/JPL-Caltech/SSI/LPI Cassini PIA18435 (Public Domain)"
+    },
+    "textures/moons/mimas.jpg": {
+      "sha256": "cd2d365ecf378af71a4a49c48d998722ca7b24e5f3598a979a6da90b37caa665",
+      "bytes": 1550372,
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Map_of_Mimas_colorized_2014-04_PIA18437.jpg?width=2048",
+      "license": "NASA/JPL-Caltech/SSI/LPI Cassini PIA18437 (Public Domain)"
+    },
+    "textures/moons/rhea.jpg": {
+      "sha256": "5eb971d4c42e5416f1441de98c0c7b5957814a6b5dac1fb7bd38a6963d10433c",
+      "bytes": 2957938,
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Rhea_Color_Map.jpg?width=2048",
+      "license": "NASA/JPL-Caltech/SSI/LPI Cassini PIA18438 (Public Domain)"
+    },
+    "textures/moons/tethys.jpg": {
+      "sha256": "2a14d676a2344179a5cef2ffe097a1c5a78e134bc7967232c574e79bd873d697",
+      "bytes": 2728288,
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Tethys_Color_Map.jpg?width=2048",
+      "license": "NASA/JPL-Caltech/SSI/LPI Cassini PIA18439 (Public Domain)"
+    },
+    "textures/moons/triton.jpg": {
+      "sha256": "35ee987786ed80d0cedf52385e54fb2f84cebb8478998ed7601cba80a8fd1211",
+      "bytes": 982554,
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/PIA18668_Map_of_Triton.jpg?width=2048",
+      "license": "NASA/JPL/LPI Voyager 2 PIA18668 (Public Domain)"
+    },
+    "textures/moons/iapetus.jpg": {
+      "sha256": "037d76eb48852c1a2a7ebc5dd361381b72f73496ae4e2ea1b3e6b92da2a40f32",
+      "bytes": 1604111,
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/53/Iapetus_Color_Map.jpg/3840px-Iapetus_Color_Map.jpg?utm_source=commons.wikimedia.org&utm_campaign=index&utm_content=thumbnail",
+      "license": "NASA/JPL-Caltech/SSI/LPI Cassini PIA18436 (Public Domain)"
+    }
+  }
+}

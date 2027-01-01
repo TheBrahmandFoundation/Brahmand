@@ -2,7 +2,10 @@
 
 use glam::{DMat4, DVec3, Mat4, Vec3};
 
-use brahmand_kernel::{AU_METERS, NAIF_EARTH, ObserverLocation};
+use brahmand_kernel::{
+    AU_METERS, COSMIC_CELL_M, GridPosition, KILOPARSEC_METERS, NAIF_EARTH, ObserverLocation,
+    PARSEC_METERS,
+};
 
 /// Active camera navigation & viewing mode.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,17 +26,38 @@ pub enum CameraMode {
         /// Look elevation above horizon in radians (`0 = Horizon`, `pi/2 = Zenith`).
         altitude_rad: f64,
     },
+    /// Unrestricted 6-DOF interstellar Free Flight across the entire real 3D universe (`10 m/s <-> 1,000 kpc/s`)
+    /// using lossless `i128 + f64` `GridPosition::cosmic` (`10^16 m` cells)!
+    FreeFlight {
+        position_cosmic: GridPosition,
+        yaw_rad: f64,
+        pitch_rad: f64,
+        roll_rad: f64,
+        /// Cruise velocity in `m/s` (logarithmic scroll throttle: `10 m/s` .. `1,000 kpc/s`).
+        speed_m_s: f64,
+    },
+    /// Orbit any of the `135,000+` real identified stars at exact physical stellar distance!
+    TargetStarOrbit {
+        star_idx: usize,
+        star_pos_pc: [f64; 3],
+        star_radius_m: f64,
+        distance_m: f64,
+        yaw_rad: f64,
+        pitch_rad: f64,
+    },
 }
 
-/// Exact `f64` camera controller supporting seamless 12+ order-of-magnitude logarithmic zoom.
+/// Exact `f64` + `i128` camera controller supporting seamless 20+ order-of-magnitude navigation.
 #[derive(Debug, Clone)]
 pub struct UniverseCamera {
     pub mode: CameraMode,
     pub fov_y_rad: f64,
     /// Smoothly interpolated target distance for silky fly-to transitions.
     pub desired_distance_m: f64,
-    /// Resolved world-space camera position in ICRS SSB meters (`f64`).
+    /// Resolved world-space camera position in ICRS SSB meters (`f64`, clamped accurately near Sol).
     pub position_ssb_m: DVec3,
+    /// Resolved lossless cosmic position (`i128` `10^16 m` cells + `f64` offset) in ICRS.
+    pub position_cosmic: GridPosition,
     /// Resolved camera forward, right, and up unit axes in ICRS.
     pub forward_icrs: DVec3,
     pub right_icrs: DVec3,
@@ -56,6 +80,7 @@ impl Default for UniverseCamera {
             fov_y_rad: 45.0_f64.to_radians(),
             desired_distance_m: dist,
             position_ssb_m: DVec3::ZERO,
+            position_cosmic: GridPosition::cosmic([0, 0, 0], [0.0, 0.0, 0.0]),
             forward_icrs: DVec3::NEG_Z,
             right_icrs: DVec3::X,
             up_icrs: DVec3::Y,
@@ -283,6 +308,187 @@ impl UniverseCamera {
         };
     }
 
+    /// Seamlessly unlock into unrestricted 6-DOF interstellar `FreeFlight` from the current vantage!
+    pub fn enter_free_flight(&mut self) {
+        let eps = 23.439_291_1_f64.to_radians();
+        let ecl_up = DVec3::new(0.0, -eps.sin(), eps.cos()).normalize();
+        let ecl_x = DVec3::X;
+        let ecl_y = ecl_up.cross(ecl_x).normalize();
+
+        let fwd = self.forward_icrs.normalize_or_zero();
+        let pitch_rad = fwd.dot(ecl_up).clamp(-0.998, 0.998).asin();
+        let yaw_rad = fwd.dot(ecl_y).atan2(fwd.dot(ecl_x));
+
+        let pos_cosmic = match &self.mode {
+            CameraMode::FreeFlight { position_cosmic, .. } => *position_cosmic,
+            CameraMode::TargetStarOrbit { .. } => self.position_cosmic,
+            _ => GridPosition::cosmic([0, 0, 0], self.position_ssb_m.to_array()),
+        };
+        let speed_m_s = match &self.mode {
+            CameraMode::FreeFlight { speed_m_s, .. } => *speed_m_s,
+            CameraMode::TargetStarOrbit { distance_m, .. } => (*distance_m * 0.5).clamp(1e6, 1e16),
+            CameraMode::TargetOrbit { distance_m, .. } => (*distance_m * 0.35).clamp(25_000.0, 2.0 * AU_METERS),
+            CameraMode::LiveEarthSky { .. } => 25_000.0,
+        };
+        self.mode = CameraMode::FreeFlight {
+            position_cosmic: pos_cosmic,
+            yaw_rad,
+            pitch_rad,
+            roll_rad: 0.0,
+            speed_m_s,
+        };
+    }
+
+    /// Position unrestricted 6-DOF `FreeFlight` at exact 3D ICRS parsecs `pos_pc` looking toward `look_at_pc`.
+    pub fn enter_free_flight_at_pc(
+        &mut self,
+        pos_pc: [f64; 3],
+        look_at_pc: [f64; 3],
+        speed_m_s: f64,
+    ) {
+        let pos_m = [
+            pos_pc[0] * PARSEC_METERS,
+            pos_pc[1] * PARSEC_METERS,
+            pos_pc[2] * PARSEC_METERS,
+        ];
+        let pos_cosmic = GridPosition::cosmic([0, 0, 0], pos_m);
+        let dir = DVec3::new(
+            look_at_pc[0] - pos_pc[0],
+            look_at_pc[1] - pos_pc[1],
+            look_at_pc[2] - pos_pc[2],
+        )
+        .normalize_or_zero();
+        let eps = 23.439_291_1_f64.to_radians();
+        let ecl_up = DVec3::new(0.0, -eps.sin(), eps.cos()).normalize();
+        let ecl_x = DVec3::X;
+        let ecl_y = ecl_up.cross(ecl_x).normalize();
+
+        let pitch_rad = dir.dot(ecl_up).clamp(-0.998, 0.998).asin();
+        let yaw_rad = dir.dot(ecl_y).atan2(dir.dot(ecl_x));
+        self.mode = CameraMode::FreeFlight {
+            position_cosmic: pos_cosmic,
+            yaw_rad,
+            pitch_rad,
+            roll_rad: 0.0,
+            speed_m_s: speed_m_s.clamp(10.0, 1_000.0 * KILOPARSEC_METERS),
+        };
+        self.position_cosmic = pos_cosmic;
+        self.position_ssb_m = DVec3::from_array(pos_m);
+    }
+
+    /// Fly smoothly to orbit ANY real identified star in 3D parsec-space at true physical distance!
+    pub fn focus_identified_star(
+        &mut self,
+        star_idx: usize,
+        star_pos_pc: [f64; 3],
+        star_radius_m: f64,
+        distance_m: f64,
+    ) {
+        let r = star_radius_m.max(100_000_000.0);
+        let dist = distance_m.max(r * 3.0);
+        self.desired_distance_m = dist;
+        // Aim from the star toward Sol so Sol & familiar constellations are visible in parallax behind it!
+        let to_sol = DVec3::new(-star_pos_pc[0], -star_pos_pc[1], -star_pos_pc[2]).normalize_or_zero();
+        let eps = 23.439_291_1_f64.to_radians();
+        let ecl_up = DVec3::new(0.0, -eps.sin(), eps.cos()).normalize();
+        let ecl_x = DVec3::X;
+        let ecl_y = ecl_up.cross(ecl_x).normalize();
+        let yaw_rad = if to_sol.length_squared() > 0.5 {
+            to_sol.dot(ecl_y).atan2(to_sol.dot(ecl_x)) + 0.55
+        } else {
+            0.75
+        };
+        self.mode = CameraMode::TargetStarOrbit {
+            star_idx,
+            star_pos_pc,
+            star_radius_m: r,
+            distance_m: dist,
+            yaw_rad,
+            pitch_rad: 0.18,
+        };
+    }
+
+    /// Exact camera 3D position in ICRS parsecs relative to Sol (`0` inside Solar System; exact `[pc]` in interstellar space).
+    pub fn position_icrs_pc(&self) -> DVec3 {
+        let g = &self.position_cosmic;
+        let cell_pc = COSMIC_CELL_M / PARSEC_METERS;
+        DVec3::new(
+            (g.cell[0] as f64) * cell_pc + g.offset_m[0] / PARSEC_METERS,
+            (g.cell[1] as f64) * cell_pc + g.offset_m[1] / PARSEC_METERS,
+            (g.cell[2] as f64) * cell_pc + g.offset_m[2] / PARSEC_METERS,
+        )
+    }
+
+    /// Project any 3D ICRS parsec coordinate into screen pixels `(sx, sy, dist_pc)` using the active camera.
+    pub fn project_pc_to_screen(
+        &self,
+        world_pc: DVec3,
+        width: f32,
+        height: f32,
+    ) -> Option<(f32, f32, f64)> {
+        let rel = world_pc - self.position_icrs_pc();
+        let dist_pc = rel.length();
+        if dist_pc <= 1e-9 {
+            return None;
+        }
+        let dir = rel / dist_pc;
+        let z = dir.dot(self.forward_icrs);
+        if z <= 1e-4 {
+            return None;
+        }
+        let x = dir.dot(self.right_icrs) / z;
+        let y = dir.dot(self.up_icrs) / z;
+        let half_tan = (0.5 * self.fov_y_rad).tan();
+        let aspect = (width as f64) / (height as f64).max(1.0);
+        let ndc_x = x / (half_tan * aspect);
+        let ndc_y = y / half_tan;
+        if ndc_x.abs() > 1.25 || ndc_y.abs() > 1.25 {
+            return None;
+        }
+        let sx = ((ndc_x * 0.5 + 0.5) * (width as f64)) as f32;
+        let sy = ((0.5 - ndc_y * 0.5) * (height as f64)) as f32;
+        Some((sx, sy, dist_pc))
+    }
+
+    /// Apply unrestricted 6-DOF interstellar flight thrust (`WASD` + `Q/E` + `Z/C` roll) in `FreeFlight` mode.
+    pub fn apply_free_flight_6dof(
+        &mut self,
+        fwd_input: f64,
+        right_input: f64,
+        up_input: f64,
+        roll_input: f64,
+        dt_s: f64,
+    ) {
+        let fwd_axis = self.forward_icrs;
+        let right_axis = self.right_icrs;
+        let up_axis = self.up_icrs;
+        if let CameraMode::FreeFlight {
+            position_cosmic,
+            roll_rad,
+            speed_m_s,
+            ..
+        } = &mut self.mode
+        {
+            let step_m = (*speed_m_s) * dt_s.clamp(0.0, 0.2);
+            let delta = fwd_axis * (fwd_input * step_m)
+                + right_axis * (right_input * step_m)
+                + up_axis * (up_input * step_m);
+            position_cosmic.offset_m[0] += delta.x;
+            position_cosmic.offset_m[1] += delta.y;
+            position_cosmic.offset_m[2] += delta.z;
+            position_cosmic.normalize();
+            *roll_rad = (*roll_rad + roll_input * dt_s * 1.4).rem_euclid(std::f64::consts::TAU);
+        }
+    }
+
+    /// Adjust `FreeFlight` logarithmic speed throttle (`10 m/s <-> 1,000 kpc/s`) via mouse scroll!
+    pub fn adjust_free_flight_speed(&mut self, scroll_delta: f64) {
+        if let CameraMode::FreeFlight { speed_m_s, .. } = &mut self.mode {
+            let factor = (scroll_delta * 0.28).exp();
+            *speed_m_s = (*speed_m_s * factor).clamp(10.0, 1_000.0 * KILOPARSEC_METERS);
+        }
+    }
+
     /// Apply smooth mouse orbit/look drag deltas in pixels with altitude-adaptive Google-Earth scaling.
     pub fn apply_drag(&mut self, dx: f64, dy: f64) {
         self.apply_drag_with_body_radius(dx, dy, 6_378_137.0);
@@ -312,6 +518,22 @@ impl UniverseCamera {
             } => {
                 *azimuth_rad = (*azimuth_rad - dx * base_sens).rem_euclid(std::f64::consts::TAU);
                 *altitude_rad = (*altitude_rad + dy * base_sens).clamp(-0.15, 1.54);
+            }
+            CameraMode::FreeFlight {
+                yaw_rad,
+                pitch_rad,
+                ..
+            } => {
+                *yaw_rad -= dx * base_sens;
+                *pitch_rad = (*pitch_rad - dy * base_sens).clamp(-1.54, 1.54);
+            }
+            CameraMode::TargetStarOrbit {
+                yaw_rad,
+                pitch_rad,
+                ..
+            } => {
+                *yaw_rad -= dx * base_sens;
+                *pitch_rad = (*pitch_rad + dy * base_sens).clamp(-1.54, 1.54);
             }
         }
     }
@@ -348,15 +570,28 @@ impl UniverseCamera {
     /// Zooming smoothly operates on **altitude above surface** (`distance - R_body`) so diving from
     /// `20,000 km -> 500 km -> 10 km -> 50 m` feels effortless and Google-Earth smooth!
     pub fn apply_zoom(&mut self, scroll_delta: f64, body_radius_m: f64) {
-        if let CameraMode::TargetOrbit { .. } = self.mode {
-            let r = body_radius_m.max(1_000.0);
-            let cur_alt = (self.desired_distance_m - r).max(5.0);
-            let factor = (-scroll_delta * 0.16).exp();
-            // Minimum surface clearance: 5 meters on rocky worlds, 0.25 R on the Sun
-            let min_alt = if r > 200_000_000.0 { r * 0.45 } else { 5.0 };
-            let max_alt = 120.0 * AU_METERS;
-            let new_alt = (cur_alt * factor).clamp(min_alt, max_alt);
-            self.desired_distance_m = r + new_alt;
+        match self.mode {
+            CameraMode::TargetOrbit { .. } => {
+                let r = body_radius_m.max(1_000.0);
+                let cur_alt = (self.desired_distance_m - r).max(5.0);
+                let factor = (-scroll_delta * 0.16).exp();
+                // Minimum surface clearance: 5 meters on rocky worlds, 0.25 R on the Sun
+                let min_alt = if r > 200_000_000.0 { r * 0.45 } else { 5.0 };
+                let max_alt = 120.0 * AU_METERS;
+                let new_alt = (cur_alt * factor).clamp(min_alt, max_alt);
+                self.desired_distance_m = r + new_alt;
+            }
+            CameraMode::TargetStarOrbit { star_radius_m, .. } => {
+                let r = star_radius_m.max(100_000_000.0);
+                let cur_alt = (self.desired_distance_m - r).max(r * 1.5);
+                let factor = (-scroll_delta * 0.18).exp();
+                let new_alt = (cur_alt * factor).clamp(r * 1.5, 50.0 * PARSEC_METERS);
+                self.desired_distance_m = r + new_alt;
+            }
+            CameraMode::FreeFlight { .. } => {
+                self.adjust_free_flight_speed(scroll_delta);
+            }
+            CameraMode::LiveEarthSky { .. } => {}
         }
     }
 
@@ -392,6 +627,7 @@ impl UniverseCamera {
                 let offset_dir = (ecl_x * (cp * cy) + ecl_y * (cp * sy) + ecl_up * sp).normalize();
 
                 self.position_ssb_m = target_pos_ssb_m + offset_dir * (*distance_m);
+                self.position_cosmic = GridPosition::cosmic([0, 0, 0], self.position_ssb_m.to_array());
                 self.forward_icrs = (-offset_dir).normalize();
                 self.right_icrs = self.forward_icrs.cross(ecl_up).normalize();
                 self.up_icrs = self.right_icrs.cross(self.forward_icrs).normalize();
@@ -407,6 +643,7 @@ impl UniverseCamera {
                 let obs_ecef = observer.ecef_m();
                 let obs_icrs_rel = mat3_dvec(r_t, DVec3::from_array(obs_ecef));
                 self.position_ssb_m = earth_pos_ssb_m + obs_icrs_rel;
+                self.position_cosmic = GridPosition::cosmic([0, 0, 0], self.position_ssb_m.to_array());
 
                 let lat = observer.lat_deg.to_radians();
                 let lon = observer.lon_deg.to_radians();
@@ -426,6 +663,81 @@ impl UniverseCamera {
                 self.right_icrs = self.forward_icrs.cross(zenith).normalize();
                 self.up_icrs = self.right_icrs.cross(self.forward_icrs).normalize();
                 self.zenith_icrs = zenith;
+            }
+            CameraMode::FreeFlight {
+                position_cosmic,
+                yaw_rad,
+                pitch_rad,
+                roll_rad,
+                ..
+            } => {
+                position_cosmic.normalize();
+                self.position_cosmic = *position_cosmic;
+                self.position_ssb_m = DVec3::new(
+                    (position_cosmic.cell[0] as f64) * COSMIC_CELL_M + position_cosmic.offset_m[0],
+                    (position_cosmic.cell[1] as f64) * COSMIC_CELL_M + position_cosmic.offset_m[1],
+                    (position_cosmic.cell[2] as f64) * COSMIC_CELL_M + position_cosmic.offset_m[2],
+                );
+                let eps = 23.439_291_1_f64.to_radians();
+                let ecl_up = DVec3::new(0.0, -eps.sin(), eps.cos()).normalize();
+                let ecl_x = DVec3::X;
+                let ecl_y = ecl_up.cross(ecl_x).normalize();
+
+                let (sy, cy) = yaw_rad.sin_cos();
+                let (sp, cp) = pitch_rad.sin_cos();
+                let fwd = (ecl_x * (cp * cy) + ecl_y * (cp * sy) + ecl_up * sp).normalize();
+                let right0 = fwd.cross(ecl_up).normalize();
+                let up0 = right0.cross(fwd).normalize();
+                let (sr, cr) = roll_rad.sin_cos();
+                self.forward_icrs = fwd;
+                self.right_icrs = (right0 * cr + up0 * sr).normalize();
+                self.up_icrs = (up0 * cr - right0 * sr).normalize();
+                self.zenith_icrs = ecl_up;
+            }
+            CameraMode::TargetStarOrbit {
+                star_pos_pc,
+                distance_m,
+                yaw_rad,
+                pitch_rad,
+                ..
+            } => {
+                let alpha = (1.0 - (-dt_real_s * 10.0).exp()).clamp(0.0, 1.0);
+                let log_cur = distance_m.max(1.0).ln();
+                let log_dst = self.desired_distance_m.max(1.0).ln();
+                *distance_m = (log_cur + (log_dst - log_cur) * alpha).exp();
+
+                let eps = 23.439_291_1_f64.to_radians();
+                let ecl_up = DVec3::new(0.0, -eps.sin(), eps.cos()).normalize();
+                let ecl_x = DVec3::X;
+                let ecl_y = ecl_up.cross(ecl_x).normalize();
+
+                let (sy, cy) = yaw_rad.sin_cos();
+                let (sp, cp) = pitch_rad.sin_cos();
+                let offset_dir = (ecl_x * (cp * cy) + ecl_y * (cp * sy) + ecl_up * sp).normalize();
+
+                let mut cosmic = GridPosition::cosmic(
+                    [0, 0, 0],
+                    [
+                        star_pos_pc[0] * PARSEC_METERS,
+                        star_pos_pc[1] * PARSEC_METERS,
+                        star_pos_pc[2] * PARSEC_METERS,
+                    ],
+                );
+                cosmic.offset_m[0] += offset_dir.x * (*distance_m);
+                cosmic.offset_m[1] += offset_dir.y * (*distance_m);
+                cosmic.offset_m[2] += offset_dir.z * (*distance_m);
+                cosmic.normalize();
+
+                self.position_cosmic = cosmic;
+                self.position_ssb_m = DVec3::new(
+                    (cosmic.cell[0] as f64) * COSMIC_CELL_M + cosmic.offset_m[0],
+                    (cosmic.cell[1] as f64) * COSMIC_CELL_M + cosmic.offset_m[1],
+                    (cosmic.cell[2] as f64) * COSMIC_CELL_M + cosmic.offset_m[2],
+                );
+                self.forward_icrs = (-offset_dir).normalize();
+                self.right_icrs = self.forward_icrs.cross(ecl_up).normalize();
+                self.up_icrs = self.right_icrs.cross(self.forward_icrs).normalize();
+                self.zenith_icrs = ecl_up;
             }
         }
     }

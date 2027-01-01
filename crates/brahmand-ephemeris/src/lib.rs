@@ -11,6 +11,7 @@ pub mod almanac;
 pub mod deep_time;
 pub mod earth_orientation;
 pub mod eclipse;
+pub mod moons;
 pub mod sky;
 
 pub use almanac::{
@@ -31,6 +32,11 @@ pub use earth_orientation::{
 pub use eclipse::{
     SolarEclipseKind, SolarEclipseSnapshot, WGS84_A_M, WGS84_B_M, WGS84_F,
     compute_solar_eclipse_geometry, ecef_to_geodetic_deg,
+};
+pub use moons::{
+    NAIF_CHARON, NAIF_TITAN, NAIF_TRITON, PLUTO_CHARON_MASS_RATIO, evaluate_moon_relative_icrs_m,
+    is_planetary_moon, moon_parent_barycenter_id, moon_parent_name,
+    sample_moon_orbit_points_icrs_m, synchronous_moon_icrf_to_body_fixed,
 };
 pub use sky::{
     LiveSkySnapshot, ObserverLocation, TopocentricSkyObject, TwilightPhase,

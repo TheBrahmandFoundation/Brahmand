@@ -13,6 +13,7 @@ use brahmand_ephemeris::{
     EARTH_SIDEREAL_OMEGA_RAD_S, NAIF_EARTH, NAIF_JUPITER_BARYCENTER, NAIF_MARS_BARYCENTER,
     NAIF_MERCURY_BARYCENTER, NAIF_MOON, NAIF_NEPTUNE_BARYCENTER, NAIF_PLUTO_BARYCENTER,
     NAIF_SATURN_BARYCENTER, NAIF_SUN, NAIF_URANUS_BARYCENTER, NAIF_VENUS_BARYCENTER,
+    moon_parent_name,
 };
 use brahmand_physics::galactic_vec_to_icrs;
 
@@ -174,10 +175,10 @@ pub fn compute_body_motion_telemetry(
     parent_vel_ssb_m_s: [f64; 3],
     observer_latitude_deg: f64,
 ) -> BodyMotionTelemetry {
-    let parent_name = match naif_id {
-        NAIF_SUN => "Milky Way (Sgr A*)",
-        NAIF_MOON => "Earth",
-        _ => "Sun",
+    let parent_name = if naif_id == NAIF_SUN {
+        "Milky Way (Sgr A*)"
+    } else {
+        moon_parent_name(naif_id).unwrap_or("Sun")
     };
 
     // Relative orbital velocity vector in ICRS

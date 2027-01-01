@@ -21,7 +21,8 @@ use brahmand_render::{
 };
 
 use crate::hud::{
-    HudState, HudTheme, apply_spatial_glass_theme, draw_spatial_hud, install_native_os_fonts,
+    HudState, HudTheme, RealismHudState, apply_spatial_glass_theme, draw_spatial_hud,
+    install_native_os_fonts,
 };
 use crate::labs_hud::{CosmicScaleTab, UniverseOverlay};
 use crate::onboarding_hud::OnboardingUiState;
@@ -75,6 +76,7 @@ pub async fn run_overnight_visual_verify_captures(out_dir: &Path) {
     renderer.upload_noaa_solar_regions(&device, &univ_assets.labs.noaa_active_regions);
     renderer.upload_milky_way_galaxy(
         &device,
+        &[],
         &univ_assets.openngc,
         &univ_assets.labs.exo_catalog.systems,
     );
@@ -280,12 +282,21 @@ pub async fn run_overnight_visual_verify_captures(out_dir: &Path) {
                 solar_time_days: 0.0,
                 show_orbits: true,
                 show_gaia_stars: true,
+                show_milky_way_diffuse: true,
                 show_asteroids: false,
+                show_satellites: false,
+                show_flights: false,
                 show_velocity_vectors: true,
                 selected_body: shot.sel_id,
                 performance_tier: PerformanceTier::Tier3Cinema,
                 cosmic_mode,
                 exoplanet_system: exo_opt,
+                live_satellites: &[],
+                live_flights: &[],
+                focused_sat_track: None,
+                focused_sat_norad: None,
+                focused_flight_icao24: None,
+                nearby_resolved_star: None,
                 tile_cache: Some(&mut tile_cache),
             },
         );
@@ -315,6 +326,7 @@ pub async fn run_overnight_visual_verify_captures(out_dir: &Path) {
         });
 
         let mut prompt_buf = String::new();
+        let mut search_buf = String::new();
         let mut loc_name_buf = String::new();
         let mut loc_lat_buf = String::new();
         let mut loc_lon_buf = String::new();
@@ -384,6 +396,7 @@ pub async fn run_overnight_visual_verify_captures(out_dir: &Path) {
                     memkernel_brief: Some(&brief),
                     memkernel_guard_status: &guard_status,
                     onboarding: &mut headless_onboarding,
+                    realism: RealismHudState::minimal(&mut search_buf),
                 };
                 let _ = draw_spatial_hud(ui.ctx(), &mut hs);
             })
@@ -681,12 +694,21 @@ pub async fn run_live_zoom_verify_captures(out_dir: &Path) {
                     solar_time_days: 0.0,
                     show_orbits: false,
                     show_gaia_stars: true,
+                    show_milky_way_diffuse: true,
                     show_asteroids: false,
+                    show_satellites: false,
+                    show_flights: false,
                     show_velocity_vectors: false,
                     selected_body: shot.naif_id,
                     performance_tier: PerformanceTier::Tier3Cinema,
                     cosmic_mode: CosmicSceneMode::SolarSystem,
                     exoplanet_system: None,
+                    live_satellites: &[],
+                    live_flights: &[],
+                    focused_sat_track: None,
+                    focused_sat_norad: None,
+                    focused_flight_icao24: None,
+                    nearby_resolved_star: None,
                     tile_cache: Some(&mut tile_cache),
                 },
             );
@@ -738,6 +760,7 @@ pub async fn run_live_zoom_verify_captures(out_dir: &Path) {
         });
 
         let mut prompt_buf = String::new();
+        let mut search_buf = String::new();
         let mut loc_name_buf = String::new();
         let mut loc_lat_buf = String::new();
         let mut loc_lon_buf = String::new();
@@ -805,6 +828,7 @@ pub async fn run_live_zoom_verify_captures(out_dir: &Path) {
                     memkernel_brief: Some(&brief),
                     memkernel_guard_status: &guard_status,
                     onboarding: &mut headless_onboarding,
+                    realism: RealismHudState::minimal(&mut search_buf),
                 };
                 let _ = draw_spatial_hud(ui.ctx(), &mut hs);
             })

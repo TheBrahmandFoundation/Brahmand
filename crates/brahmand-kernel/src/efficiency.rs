@@ -46,6 +46,10 @@ pub struct TierBudget {
     pub max_stars: usize,
     /// Maximum instanced asteroids drawn in one batched draw call.
     pub max_asteroids: usize,
+    /// Maximum instanced Earth-orbiting satellites propagated & drawn per frame.
+    pub max_satellites: usize,
+    /// Maximum instanced live ADS-B aircraft dead-reckoned & drawn per frame.
+    pub max_flights: usize,
     /// Maximum instanced cosmic/galaxy points drawn in batched draw calls.
     pub max_cosmic_points: usize,
     /// Maximum combined instanced draw calls for all star + exoplanet + OpenNGC + Cosmicflows clouds.
@@ -77,6 +81,8 @@ impl PerformanceTier {
                 sse_threshold_px: 14.0,
                 max_stars: 8_000,
                 max_asteroids: 8_000,
+                max_satellites: 500,
+                max_flights: 500,
                 max_cosmic_points: 12_000,
                 max_instanced_cosmic_draws: 5,
                 shader_lod: 0.0,
@@ -91,8 +97,10 @@ impl PerformanceTier {
                 max_quadtree_patches: 96,
                 max_quadtree_zoom: 17,
                 sse_threshold_px: 10.0,
-                max_stars: 20_000,
+                max_stars: 30_000,
                 max_asteroids: 25_000,
+                max_satellites: 2_000,
+                max_flights: 2_500,
                 max_cosmic_points: 24_000,
                 max_instanced_cosmic_draws: 5,
                 shader_lod: 1.0,
@@ -107,8 +115,10 @@ impl PerformanceTier {
                 max_quadtree_patches: 160,
                 max_quadtree_zoom: 18,
                 sse_threshold_px: 7.5,
-                max_stars: 40_001,
+                max_stars: 75_000,
                 max_asteroids: 60_000,
+                max_satellites: 6_000,
+                max_flights: 6_000,
                 max_cosmic_points: 45_000,
                 max_instanced_cosmic_draws: 5,
                 shader_lod: 2.0,
@@ -123,8 +133,10 @@ impl PerformanceTier {
                 max_quadtree_patches: 256,
                 max_quadtree_zoom: 18,
                 sse_threshold_px: 5.5,
-                max_stars: 40_001,
+                max_stars: 150_000,
                 max_asteroids: 60_000,
+                max_satellites: 15_000,
+                max_flights: 12_000,
                 max_cosmic_points: 80_000,
                 max_instanced_cosmic_draws: 5,
                 shader_lod: 3.0,
@@ -225,6 +237,7 @@ impl FrameTimeGovernor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CelestialCatalogKind {
     GaiaStar,
+    IdentifiedStar,
     ExoplanetHostSystem,
     OpenNgcObject,
     CosmicflowsGalaxy,

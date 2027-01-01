@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use brahmand_kernel::{
-    NAIF_EARTH, NAIF_JUPITER_BARYCENTER, NAIF_MARS_BARYCENTER, NAIF_MERCURY_BARYCENTER, NAIF_MOON,
-    NAIF_NEPTUNE_BARYCENTER, NAIF_PLUTO_BARYCENTER, NAIF_SATURN_BARYCENTER, NAIF_SUN,
-    NAIF_URANUS_BARYCENTER, NAIF_VENUS_BARYCENTER,
+    NAIF_CHARON, NAIF_EARTH, NAIF_JUPITER_BARYCENTER, NAIF_MARS_BARYCENTER,
+    NAIF_MERCURY_BARYCENTER, NAIF_MOON, NAIF_NEPTUNE_BARYCENTER, NAIF_PLUTO_BARYCENTER,
+    NAIF_SATURN_BARYCENTER, NAIF_SUN, NAIF_TITAN, NAIF_TRITON, NAIF_URANUS_BARYCENTER,
+    NAIF_VENUS_BARYCENTER, PlanetaryMoonCatalog,
 };
 
 /// Uploaded GPU texture paired with its sampled view.
@@ -65,12 +66,30 @@ impl TextureBank {
             (NAIF_URANUS_BARYCENTER, "uranus.jpg", [158, 212, 222, 255]),
             (NAIF_NEPTUNE_BARYCENTER, "neptune.jpg", [72, 114, 206, 255]),
             (NAIF_PLUTO_BARYCENTER, "pluto.jpg", [194, 172, 156, 255]),
+            // NASA/JPL/USGS Planetary Satellite Global Maps (`data/textures/moons/*.jpg`)
+            (501, "moons/io.jpg", [235, 214, 122, 255]),
+            (502, "moons/europa.jpg", [214, 204, 189, 255]),
+            (503, "moons/ganymede.jpg", [176, 168, 156, 255]),
+            (504, "moons/callisto.jpg", [130, 122, 114, 255]),
+            (601, "moons/mimas.jpg", [196, 194, 190, 255]),
+            (602, "moons/enceladus.jpg", [240, 242, 248, 255]),
+            (603, "moons/tethys.jpg", [222, 224, 228, 255]),
+            (604, "moons/dione.jpg", [214, 214, 218, 255]),
+            (605, "moons/rhea.jpg", [204, 204, 208, 255]),
+            (608, "moons/iapetus.jpg", [158, 146, 134, 255]),
+            (NAIF_TRITON, "moons/triton.jpg", [214, 200, 194, 255]),
+            (NAIF_CHARON, "moons/charon.jpg", [158, 152, 148, 255]),
         ];
 
         for &(naif_id, file, fallback) in specs {
             let tex = load_or_fallback(file, true, fallback);
             body_albedos.insert(naif_id, tex);
         }
+        // Titan's authentic Cassini orange-gold organic tholin haze global albedo
+        body_albedos.insert(
+            NAIF_TITAN,
+            upload_solid_4x4(device, queue, "titan_haze_albedo", [226, 172, 92, 255], true),
+        );
         drop(load_or_fallback);
 
         let saturn_rings = load_saturn_ring_or_cassini_fallback(
@@ -90,6 +109,29 @@ impl TextureBank {
             body_albedos,
             loaded_real_count,
             missing_files,
+        }
+    }
+
+    /// Register exact JPL SSD geometric-albedo solid fallback maps for any planetary moons
+    /// without dedicated global equirectangular maps (Phobos, Deimos, Uranus moons, small Pluto moons).
+    pub fn register_moon_albedo_fallbacks(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        moons: &PlanetaryMoonCatalog,
+    ) {
+        for moon in &moons.moons {
+            if self.body_albedos.contains_key(&moon.naif_id) {
+                continue;
+            }
+            let rgba = [
+                (moon.surface_rgb[0].clamp(0.0, 1.0) * 255.0) as u8,
+                (moon.surface_rgb[1].clamp(0.0, 1.0) * 255.0) as u8,
+                (moon.surface_rgb[2].clamp(0.0, 1.0) * 255.0) as u8,
+                255,
+            ];
+            let tex = upload_solid_4x4(device, queue, &moon.name, rgba, true);
+            self.body_albedos.insert(moon.naif_id, tex);
         }
     }
 
