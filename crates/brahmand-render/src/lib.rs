@@ -20,7 +20,10 @@ pub mod renderer;
 pub mod textures;
 
 pub use atlas::{TILE_ATLAS_CAPACITY, TILE_ATLAS_DIM, TileAtlasGpu};
-pub use camera::{CameraMode, TouchGestureController, TouchGestureDelta, UniverseCamera};
+pub use camera::{
+    CameraMode, CursorPickContext, CursorZoomPick, TouchGestureController, TouchGestureDelta,
+    UniverseCamera, pick_zoom_target_under_cursor,
+};
 pub use craft_meshes::{CraftInstance, CraftVertex, build_craft_mesh};
 pub use renderer::{
     BrahmandRenderer, CosmicSceneMode, ExoplanetPlanetRenderItem, ExoplanetSystemRenderView,

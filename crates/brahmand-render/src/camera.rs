@@ -3,8 +3,9 @@
 use glam::{DMat4, DVec3, Mat4, Vec3};
 
 use brahmand_kernel::{
-    AU_METERS, COSMIC_CELL_M, GridPosition, KILOPARSEC_METERS, NAIF_EARTH, ObserverLocation,
-    PARSEC_METERS,
+    AU_METERS, BodyRenderSnapshot, COSMIC_CELL_M, GridPosition, IdentifiedStarCatalog,
+    KILOPARSEC_METERS, LiveFlightState, LiveSatelliteState, NAIF_EARTH, NAIF_MOON, NAIF_SUN,
+    ObserverLocation, PARSEC_METERS, SatelliteOrbitTrack, is_planetary_moon,
 };
 
 /// Active camera navigation & viewing mode.
@@ -437,6 +438,8 @@ impl UniverseCamera {
         let r = star_radius_m.max(100_000_000.0);
         let dist = distance_m.max(r * 3.0);
         self.desired_distance_m = dist;
+        self.focus_offset_ssb_m = DVec3::ZERO;
+        self.desired_focus_offset_ssb_m = DVec3::ZERO;
         // Aim from the star toward Sol so Sol & familiar constellations are visible in parallax behind it!
         let to_sol = DVec3::new(-star_pos_pc[0], -star_pos_pc[1], -star_pos_pc[2]).normalize_or_zero();
         let eps = 23.439_291_1_f64.to_radians();
@@ -455,6 +458,95 @@ impl UniverseCamera {
             distance_m: dist,
             yaw_rad,
             pitch_rad: 0.18,
+        };
+    }
+
+    /// Zero-jump seamless handoff from ANY active camera mode (`TargetOrbit`, `TargetStarOrbit`,
+    /// `FreeFlight`, `LiveEarthSky`) onto a different Solar System body (`Sun`, planet, Pluto, or moon)
+    /// while preserving BOTH exact world position (`< 1e-3 m` jump) AND exact look direction (`0.000°` jump)!
+    /// Subsequent pointer zoom-in smoothly shrinks both `distance_m` and `focus_offset_ssb_m`
+    /// proportionally to the true live distance to the new target!
+    pub fn handoff_to_body_preserving_world_pose(&mut self, naif_id: i32, body_pos_ssb_m: DVec3) {
+        let cam_pos_ssb_m = match self.mode {
+            CameraMode::TargetStarOrbit { .. } | CameraMode::FreeFlight { .. } => {
+                self.position_icrs_pc() * PARSEC_METERS
+            }
+            _ => self.position_ssb_m,
+        };
+        let mut fwd = self.forward_icrs.normalize_or_zero();
+        if fwd.length_squared() < 0.5 {
+            fwd = (body_pos_ssb_m - cam_pos_ssb_m).normalize_or_zero();
+        }
+        let offset_dir = (-fwd).normalize_or_zero();
+        let eps = 23.439_291_1_f64.to_radians();
+        let ecl_up = DVec3::new(0.0, -eps.sin(), eps.cos()).normalize();
+        let ecl_x = DVec3::X;
+        let ecl_y = ecl_up.cross(ecl_x).normalize();
+        let yaw_rad = offset_dir.dot(ecl_y).atan2(offset_dir.dot(ecl_x));
+        let pitch_rad = offset_dir.dot(ecl_up).clamp(-0.998, 0.998).asin();
+
+        // Reconstruct `offset_dir` identically to `resolve_frame` so trig quantization cancels to 0.0 m!
+        let (sy, cy) = yaw_rad.sin_cos();
+        let (sp, cp) = pitch_rad.sin_cos();
+        let offset_dir_q = (ecl_x * (cp * cy) + ecl_y * (cp * sy) + ecl_up * sp).normalize();
+        let d_proj = (body_pos_ssb_m - cam_pos_ssb_m).dot(-offset_dir_q).max(100.0);
+        let initial_offset = cam_pos_ssb_m - (body_pos_ssb_m + offset_dir_q * d_proj);
+
+        self.focus_offset_ssb_m = initial_offset;
+        self.desired_focus_offset_ssb_m = initial_offset;
+        self.desired_distance_m = d_proj;
+        self.mode = CameraMode::TargetOrbit {
+            target_naif_id: naif_id,
+            distance_m: d_proj,
+            yaw_rad,
+            pitch_rad,
+        };
+    }
+
+    /// Zero-jump seamless handoff from ANY active camera mode (`TargetOrbit`, `TargetStarOrbit`,
+    /// `FreeFlight`, `LiveEarthSky`) onto ANY of the `137,746` real identified stars in 3D parsec-space,
+    /// preserving BOTH exact world position (`< 10 m` across light-years!) AND exact look direction (`0.000°`)!
+    pub fn handoff_to_star_preserving_world_pose(
+        &mut self,
+        star_idx: usize,
+        star_pos_pc: [f64; 3],
+        star_radius_m: f64,
+    ) {
+        let cam_pc = self.position_icrs_pc();
+        let cam_m = cam_pc * PARSEC_METERS;
+        let star_m = DVec3::from_array(star_pos_pc) * PARSEC_METERS;
+        let to_star_m = (DVec3::from_array(star_pos_pc) - cam_pc) * PARSEC_METERS;
+        let mut fwd = self.forward_icrs.normalize_or_zero();
+        if fwd.length_squared() < 0.5 {
+            fwd = to_star_m.normalize_or_zero();
+        }
+        let r = star_radius_m.max(100_000_000.0);
+
+        let offset_dir = (-fwd).normalize_or_zero();
+        let eps = 23.439_291_1_f64.to_radians();
+        let ecl_up = DVec3::new(0.0, -eps.sin(), eps.cos()).normalize();
+        let ecl_x = DVec3::X;
+        let ecl_y = ecl_up.cross(ecl_x).normalize();
+        let yaw_rad = offset_dir.dot(ecl_y).atan2(offset_dir.dot(ecl_x));
+        let pitch_rad = offset_dir.dot(ecl_up).clamp(-0.998, 0.998).asin();
+
+        // Reconstruct `offset_dir` identically to `resolve_frame` so `star_m + offset_dir*d_proj` matches bit-for-bit!
+        let (sy, cy) = yaw_rad.sin_cos();
+        let (sp, cp) = pitch_rad.sin_cos();
+        let offset_dir_q = (ecl_x * (cp * cy) + ecl_y * (cp * sy) + ecl_up * sp).normalize();
+        let d_proj = to_star_m.dot(-offset_dir_q).max(r * 3.0);
+        let initial_offset = cam_m - (star_m + offset_dir_q * d_proj);
+
+        self.focus_offset_ssb_m = initial_offset;
+        self.desired_focus_offset_ssb_m = initial_offset;
+        self.desired_distance_m = d_proj;
+        self.mode = CameraMode::TargetStarOrbit {
+            star_idx,
+            star_pos_pc,
+            star_radius_m: r,
+            distance_m: d_proj,
+            yaw_rad,
+            pitch_rad,
         };
     }
 
@@ -740,7 +832,8 @@ impl UniverseCamera {
     /// Blender-style Pointer-Anchored Zoom (`MouseWheel` & `PinchGesture` / `2-Finger Touch`):
     /// Zooms smoothly toward/away from the EXACT 3D anchor `anchor_ssb_m` under the mouse cursor
     /// or pinch centroid (`new_pivot = old_pivot + (1 - f) * (A - old_pivot)`), keeping `A` pinned
-    /// directly under the pointer while supporting `5 m` surface clearance & `20 m` orbital-lane fly-bys!
+    /// directly under the pointer while supporting `5 m` surface clearance, `15 m` orbital-lane
+    /// fly-bys, cross-AU planetary approaches, and multi-light-year interstellar star approaches!
     pub fn apply_pointer_zoom(
         &mut self,
         scroll_delta: f64,
@@ -752,7 +845,23 @@ impl UniverseCamera {
         match self.mode {
             CameraMode::TargetOrbit { .. } => {
                 let r = body_radius_m.max(1_000.0);
-                let factor = (-clamped_scroll * 0.16).exp();
+                // Adaptive logarithmic zoom gain keyed to TRUE target distance (max of orbit radius & focus offset):
+                // symmetric 0.24 across interstellar light-years, 0.20 across interplanetary AU, 0.16 near surfaces!
+                let effective_dist_m = self
+                    .desired_distance_m
+                    .max(self.desired_focus_offset_ssb_m.length());
+                let zoom_gain = if clamped_scroll > 0.0 {
+                    if effective_dist_m > 250.0 * AU_METERS {
+                        0.24
+                    } else if effective_dist_m > 0.25 * AU_METERS {
+                        0.20
+                    } else {
+                        0.16
+                    }
+                } else {
+                    0.16
+                };
+                let factor = (-clamped_scroll * zoom_gain).exp();
                 let cur_offset = self.desired_focus_offset_ssb_m;
                 let off_len = cur_offset.length();
 
@@ -764,12 +873,9 @@ impl UniverseCamera {
                         // Zooming IN toward exact cursor 3D anchor `A` (Blender "Zoom to Mouse Position"!)
                         let anchor_from_body = (anchor - target_center_ssb_m).length();
                         let new_pivot = cur_pivot + rel_anchor * (1.0 - factor);
-                        let mut new_offset = new_pivot - target_center_ssb_m;
-                        // Keep offset finite & physically grounded (within 40 AU of target body)
-                        if new_offset.length() > 40.0 * AU_METERS {
-                            new_offset = new_offset.normalize() * (40.0 * AU_METERS);
-                        }
-                        let is_surface_or_orbit = anchor_from_body >= r * 0.92 || new_offset.length() >= r * 0.5;
+                        let new_offset = new_pivot - target_center_ssb_m;
+                        let is_surface_or_orbit =
+                            anchor_from_body >= r * 0.92 || new_offset.length() >= r * 0.5;
                         let min_d = if is_surface_or_orbit {
                             if r > 200_000_000.0 { r * 0.35 } else { 15.0 }
                         } else if r > 200_000_000.0 {
@@ -777,14 +883,15 @@ impl UniverseCamera {
                         } else {
                             r + 5.0
                         };
-                        let new_d = (self.desired_distance_m * factor).clamp(min_d, 260.0 * AU_METERS);
+                        // Preserve interstellar distances (> 260 AU) when returning toward Sol from another star!
+                        let max_d = self.desired_distance_m.max(260.0 * AU_METERS);
+                        let new_d = (self.desired_distance_m * factor).clamp(min_d, max_d);
                         // Guard camera never clips inside solid planetary body
                         let next_cam_from_body = (new_offset - self.forward_icrs * new_d).length();
                         if next_cam_from_body >= r + 5.0 || r > 200_000_000.0 {
                             self.desired_focus_offset_ssb_m = new_offset;
                             self.desired_distance_m = new_d;
                         } else {
-                            // Glide tangentially along minimum surface clearance instead of clipping inside!
                             let safe_d = (self.desired_distance_m * factor).max(20.0);
                             self.desired_distance_m = safe_d;
                         }
@@ -804,9 +911,40 @@ impl UniverseCamera {
                         self.desired_distance_m = new_d;
                         return;
                     }
+                } else if clamped_scroll > 0.0 && off_len > r * 0.25 && self.desired_distance_m <= 250.0 {
+                    // Anti-stall in empty space: push free-hand focus forward along view ray instead of sticking at 15 m!
+                    let push = (off_len * 0.25).clamp(50_000.0, 2.0 * AU_METERS);
+                    self.desired_focus_offset_ssb_m += self.forward_icrs * push;
+                    self.desired_distance_m = (self.desired_distance_m + push * 0.25).max(500.0);
+                    return;
                 }
                 // Standard centered logarithmic zoom fallback (up to 260 AU for smooth zero-reset scale handoff!)
                 self.apply_zoom(clamped_scroll, body_radius_m);
+            }
+            CameraMode::TargetStarOrbit { star_radius_m, .. } => {
+                let r = star_radius_m.max(100_000_000.0);
+                // Smooth logarithmic interstellar approach keeping the target star pinned under the cursor!
+                let gain = if clamped_scroll > 0.0 { 0.24 } else { 0.20 };
+                let factor = (-clamped_scroll * gain).exp();
+                let min_d = r * 3.0;
+                let max_d = self.desired_distance_m.max(20_000.0 * PARSEC_METERS);
+                if clamped_scroll > 0.0 {
+                    self.desired_focus_offset_ssb_m *= factor;
+                    if self.desired_focus_offset_ssb_m.length() < r * 0.05 {
+                        self.desired_focus_offset_ssb_m = DVec3::ZERO;
+                    }
+                    self.desired_distance_m = (self.desired_distance_m * factor).clamp(min_d, max_d);
+                } else {
+                    let new_d = (self.desired_distance_m * factor).clamp(min_d, 20_000.0 * PARSEC_METERS);
+                    if self.desired_focus_offset_ssb_m.length() > 1.0 {
+                        let relax = (1.0 / factor).clamp(0.4, 0.92);
+                        self.desired_focus_offset_ssb_m *= relax;
+                        if self.desired_focus_offset_ssb_m.length() < r * 0.1 {
+                            self.desired_focus_offset_ssb_m = DVec3::ZERO;
+                        }
+                    }
+                    self.desired_distance_m = new_d;
+                }
             }
             CameraMode::FreeFlight {
                 ref mut position_cosmic,
@@ -814,14 +952,14 @@ impl UniverseCamera {
                 ..
             } => {
                 // In FreeFlight: zoom glides directly along the pointer ray (or forward) so approaching
-                // passing spacecraft or stars feels completely natural!
+                // passing spacecraft, planets, or stars feels completely natural!
                 let dir = anchor_ssb_m
                     .map(|a| (a - self.position_ssb_m).normalize_or_zero())
                     .filter(|d| d.length_squared() > 0.5)
                     .unwrap_or(self.forward_icrs);
                 let step = if let Some(a) = anchor_ssb_m {
                     let dist = (a - self.position_ssb_m).length().max(25.0);
-                    dist * (1.0 - (-clamped_scroll * 0.16).exp())
+                    dist * (1.0 - (-clamped_scroll * 0.18).exp())
                 } else {
                     speed_m_s * clamped_scroll * 0.18
                 };
@@ -890,11 +1028,15 @@ impl UniverseCamera {
             } => {
                 // Smooth exponential interpolation in log-distance space + focus pivot offset!
                 let alpha = (1.0 - (-dt_real_s * 12.0).exp()).clamp(0.0, 1.0);
-                let log_cur = distance_m.max(1.0).ln();
-                let log_dst = self.desired_distance_m.max(1.0).ln();
-                *distance_m = (log_cur + (log_dst - log_cur) * alpha).exp();
-                self.focus_offset_ssb_m +=
-                    (self.desired_focus_offset_ssb_m - self.focus_offset_ssb_m) * alpha;
+                if alpha > 0.0 && (*distance_m - self.desired_distance_m).abs() > 0.0 {
+                    let log_cur = distance_m.max(1.0).ln();
+                    let log_dst = self.desired_distance_m.max(1.0).ln();
+                    *distance_m = (log_cur + (log_dst - log_cur) * alpha).exp();
+                }
+                if alpha > 0.0 {
+                    self.focus_offset_ssb_m +=
+                        (self.desired_focus_offset_ssb_m - self.focus_offset_ssb_m) * alpha;
+                }
 
                 // Orbit in ecliptic-aligned basis (rotated +23.44° from ICRS equatorial Z)
                 let eps = 23.439_291_1_f64.to_radians();
@@ -906,9 +1048,10 @@ impl UniverseCamera {
                 let (sp, cp) = pitch_rad.sin_cos();
                 let offset_dir = (ecl_x * (cp * cy) + ecl_y * (cp * sy) + ecl_up * sp).normalize();
 
-                let pivot = target_pos_ssb_m + self.focus_offset_ssb_m;
-                self.position_ssb_m = pivot + offset_dir * (*distance_m);
-                self.position_cosmic = GridPosition::cosmic([0, 0, 0], self.position_ssb_m.to_array());
+                self.position_ssb_m =
+                    (target_pos_ssb_m + offset_dir * (*distance_m)) + self.focus_offset_ssb_m;
+                self.position_cosmic =
+                    GridPosition::from_meters(self.position_ssb_m.to_array(), COSMIC_CELL_M);
                 self.forward_icrs = (-offset_dir).normalize();
                 self.right_icrs = self.forward_icrs.cross(ecl_up).normalize();
                 self.up_icrs = self.right_icrs.cross(self.forward_icrs).normalize();
@@ -982,10 +1125,16 @@ impl UniverseCamera {
                 pitch_rad,
                 ..
             } => {
-                let alpha = (1.0 - (-dt_real_s * 10.0).exp()).clamp(0.0, 1.0);
-                let log_cur = distance_m.max(1.0).ln();
-                let log_dst = self.desired_distance_m.max(1.0).ln();
-                *distance_m = (log_cur + (log_dst - log_cur) * alpha).exp();
+                let alpha = (1.0 - (-dt_real_s * 12.0).exp()).clamp(0.0, 1.0);
+                if alpha > 0.0 && (*distance_m - self.desired_distance_m).abs() > 0.0 {
+                    let log_cur = distance_m.max(1.0).ln();
+                    let log_dst = self.desired_distance_m.max(1.0).ln();
+                    *distance_m = (log_cur + (log_dst - log_cur) * alpha).exp();
+                }
+                if alpha > 0.0 {
+                    self.focus_offset_ssb_m +=
+                        (self.desired_focus_offset_ssb_m - self.focus_offset_ssb_m) * alpha;
+                }
 
                 let eps = 23.439_291_1_f64.to_radians();
                 let ecl_up = DVec3::new(0.0, -eps.sin(), eps.cos()).normalize();
@@ -996,25 +1145,13 @@ impl UniverseCamera {
                 let (sp, cp) = pitch_rad.sin_cos();
                 let offset_dir = (ecl_x * (cp * cy) + ecl_y * (cp * sy) + ecl_up * sp).normalize();
 
-                let mut cosmic = GridPosition::cosmic(
-                    [0, 0, 0],
-                    [
-                        star_pos_pc[0] * PARSEC_METERS,
-                        star_pos_pc[1] * PARSEC_METERS,
-                        star_pos_pc[2] * PARSEC_METERS,
-                    ],
-                );
-                cosmic.offset_m[0] += offset_dir.x * (*distance_m);
-                cosmic.offset_m[1] += offset_dir.y * (*distance_m);
-                cosmic.offset_m[2] += offset_dir.z * (*distance_m);
-                cosmic.normalize();
+                let star_m = DVec3::from_array(*star_pos_pc) * PARSEC_METERS;
+                let cam_world_m =
+                    (star_m + offset_dir * (*distance_m)) + self.focus_offset_ssb_m;
+                let cosmic = GridPosition::from_meters(cam_world_m.to_array(), COSMIC_CELL_M);
 
                 self.position_cosmic = cosmic;
-                self.position_ssb_m = DVec3::new(
-                    (cosmic.cell[0] as f64) * COSMIC_CELL_M + cosmic.offset_m[0],
-                    (cosmic.cell[1] as f64) * COSMIC_CELL_M + cosmic.offset_m[1],
-                    (cosmic.cell[2] as f64) * COSMIC_CELL_M + cosmic.offset_m[2],
-                );
+                self.position_ssb_m = cam_world_m;
                 self.forward_icrs = (-offset_dir).normalize();
                 self.right_icrs = self.forward_icrs.cross(ecl_up).normalize();
                 self.up_icrs = self.right_icrs.cross(self.forward_icrs).normalize();
@@ -1178,6 +1315,302 @@ impl TouchGestureController {
         }
         TouchGestureDelta::default()
     }
+}
+
+/// Unified all-scene target picked under the mouse cursor or multi-touch pinch centroid.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CursorZoomPick {
+    /// Cursor is over a Solar System primary body (`Sun`, planet, Pluto) or visible moon.
+    SolarSystemBody {
+        naif_id: i32,
+        name: String,
+        pos_ssb_m: DVec3,
+        radius_m: f64,
+        screen_x: f32,
+        screen_y: f32,
+        distance_m: f64,
+    },
+    /// Cursor is over one of the `137,746` real identified stars in true 3D parsec-space.
+    IdentifiedStar {
+        star_idx: usize,
+        name: String,
+        pos_icrs_pc: [f64; 3],
+        radius_m: f64,
+        screen_x: f32,
+        screen_y: f32,
+        distance_pc: f64,
+    },
+    /// Cursor is on a local orbital lane, visible 3D craft, or current planet's surface ellipsoid.
+    CurrentFrameAnchor { anchor_ssb_m: DVec3 },
+}
+
+/// Inputs for unified occlusion-aware screen-space + 3D ray target acquisition under cursor/pinch.
+pub struct CursorPickContext<'a> {
+    pub cursor_px: (f64, f64),
+    pub viewport_px: (f64, f64),
+    pub scale_factor: f64,
+    pub bodies: &'a [BodyRenderSnapshot],
+    pub identified_stars: Option<&'a IdentifiedStarCatalog>,
+    pub star_scan_limit: usize,
+    pub show_stars: bool,
+    pub earth_pos_ssb_m: Option<DVec3>,
+    pub focused_sat_track: Option<&'a SatelliteOrbitTrack>,
+    pub live_satellites: &'a [LiveSatelliteState],
+    pub live_flights: &'a [LiveFlightState],
+    pub allow_earth_traffic: bool,
+}
+
+/// Unified all-scene cursor target picker (Build 208):
+/// Cleanly resolves what real 3D object sits under the pointer or pinch centroid with strict
+/// foreground planet occlusion so zooming onto another planet, moon, or star ALWAYS works
+/// seamlessly from any selected body, while zooming onto the current body stays Blender-exact!
+pub fn pick_zoom_target_under_cursor(
+    camera: &UniverseCamera,
+    ctx: &CursorPickContext<'_>,
+) -> Option<CursorZoomPick> {
+    let (px, py) = ctx.cursor_px;
+    let (vp_w, vp_h) = (ctx.viewport_px.0.max(1.0), ctx.viewport_px.1.max(1.0));
+    let sf = ctx.scale_factor.max(1.0);
+    let ray_origin = camera.position_ssb_m;
+    let ray_dir = camera.screen_ray_icrs(px, py, vp_w, vp_h);
+    if ray_dir.length_squared() < 0.5 {
+        return None;
+    }
+    let cam_pc = camera.position_icrs_pc();
+    let in_interstellar = cam_pc.length() > 0.001;
+
+    let current_body_id = match camera.mode {
+        CameraMode::TargetOrbit { target_naif_id, .. } => Some(target_naif_id),
+        _ => None,
+    };
+    let current_star_idx = match camera.mode {
+        CameraMode::TargetStarOrbit { star_idx, .. } => Some(star_idx),
+        _ => None,
+    };
+
+    let body_ssb = |b: &BodyRenderSnapshot| -> DVec3 {
+        DVec3::new(
+            (b.ssb_grid_position.cell[0] as f64) * b.ssb_grid_position.cell_size_m
+                + b.ssb_grid_position.offset_m[0],
+            (b.ssb_grid_position.cell[1] as f64) * b.ssb_grid_position.cell_size_m
+                + b.ssb_grid_position.offset_m[1],
+            (b.ssb_grid_position.cell[2] as f64) * b.ssb_grid_position.cell_size_m
+                + b.ssb_grid_position.offset_m[2],
+        )
+    };
+
+    // Determine if cursor ray hits the currently focused body's opaque globe (for occlusion!).
+    let mut curr_body_hit: Option<(DVec3, f64)> = None;
+    if !in_interstellar
+        && let Some(cid) = current_body_id
+        && let Some(cb) = ctx.bodies.iter().find(|b| b.naif_id == cid)
+    {
+        let cpos = body_ssb(cb);
+        let cr = cb.radii_m[0].max(1_000.0);
+        if let Some(hit) = UniverseCamera::ray_intersect_sphere_ssb(ray_origin, ray_dir, cpos, cr) {
+            curr_body_hit = Some((hit, (hit - ray_origin).length()));
+        }
+    }
+    let occ_t = curr_body_hit.map(|(_, t)| t);
+
+    // 1. Local Earth orbital lane or visible 3D spacecraft / airliner (ONLY if in front of Earth!).
+    if ctx.allow_earth_traffic
+        && !in_interstellar
+        && current_body_id == Some(NAIF_EARTH)
+        && let Some(ep) = ctx.earth_pos_ssb_m
+        && (ray_origin - ep).length() < 0.25 * AU_METERS
+    {
+        if let Some(track) = ctx.focused_sat_track
+            && let Some(pt) = UniverseCamera::ray_pick_orbit_path_ssb(
+                ray_origin,
+                ray_dir,
+                ep,
+                &track.icrs_rel_earth_pts_m,
+                0.042,
+            )
+            && occ_t.is_none_or(|t| (pt - ray_origin).length() < t)
+        {
+            return Some(CursorZoomPick::CurrentFrameAnchor { anchor_ssb_m: pt });
+        }
+        let mut best_craft: Option<(DVec3, f64)> = None;
+        let max_ang = 0.032_f64;
+        for fl in ctx.live_flights.iter().take(600) {
+            let p = ep + DVec3::from_array(fl.icrs_rel_earth_m);
+            let rel = p - ray_origin;
+            let d = rel.length();
+            if d > 20.0 && occ_t.is_none_or(|t| d < t) {
+                let ang = (rel / d).dot(ray_dir).clamp(-1.0, 1.0).acos();
+                if ang < max_ang && best_craft.is_none_or(|(_, ba)| ang < ba) {
+                    best_craft = Some((p, ang));
+                }
+            }
+        }
+        for sat in ctx.live_satellites.iter().take(600) {
+            let p = ep + DVec3::from_array(sat.icrs_rel_earth_m);
+            let rel = p - ray_origin;
+            let d = rel.length();
+            if d > 20.0 && occ_t.is_none_or(|t| d < t) {
+                let ang = (rel / d).dot(ray_dir).clamp(-1.0, 1.0).acos();
+                if ang < max_ang && best_craft.is_none_or(|(_, ba)| ang < ba) {
+                    best_craft = Some((p, ang));
+                }
+            }
+        }
+        if let Some((pt, _)) = best_craft {
+            return Some(CursorZoomPick::CurrentFrameAnchor { anchor_ssb_m: pt });
+        }
+    }
+
+    // 2. ALL Solar System bodies (`Sun` + 8 planets + Pluto + visible moons) OTHER than current target!
+    //    Also picks Sol (`NAIF_SUN`) seamlessly when viewing from interstellar space (`TargetStarOrbit`/`FreeFlight`)!
+    let body_pick_r_px = 28.0 * sf;
+    let mut best_body: Option<(f64, CursorZoomPick)> = None;
+    for b in ctx.bodies {
+        if Some(b.naif_id) == current_body_id {
+            continue;
+        }
+        if in_interstellar && b.naif_id != NAIF_SUN {
+            continue;
+        }
+        let bpos = body_ssb(b);
+        let br = b.radii_m[0].max(1_000.0);
+        let dist_m = if in_interstellar {
+            (cam_pc - bpos / PARSEC_METERS).length() * PARSEC_METERS
+        } else {
+            (bpos - ray_origin).length()
+        };
+        if dist_m <= 1.0 {
+            continue;
+        }
+        // Match renderer visibility culling so invisible outer moons never hijack planet picks
+        let is_outer_moon = is_planetary_moon(b.naif_id) && b.naif_id != NAIF_MOON;
+        if is_outer_moon && dist_m > 0.5 * AU_METERS {
+            continue;
+        }
+        if b.naif_id == NAIF_MOON && dist_m > 0.2 * AU_METERS {
+            continue;
+        }
+        // Respect foreground opaque planet occlusion
+        if let Some(t_occ) = occ_t
+            && dist_m > t_occ
+        {
+            continue;
+        }
+
+        // Exact 3D ray-sphere hit wins immediately (handles resolved globes like Moon/Saturn/Jupiter!)
+        let sphere_hit = if !in_interstellar {
+            UniverseCamera::ray_intersect_sphere_ssb(ray_origin, ray_dir, bpos, br)
+        } else {
+            None
+        };
+        let proj = if in_interstellar {
+            camera.project_pc_to_screen(bpos / PARSEC_METERS, vp_w as f32, vp_h as f32)
+        } else {
+            camera.project_ssb_to_screen(bpos, vp_w as f32, vp_h as f32)
+        };
+        let Some((sx, sy, _)) = proj else {
+            continue;
+        };
+        let d_px = ((sx as f64) - px).hypot((sy as f64) - py);
+        if sphere_hit.is_some() || d_px <= body_pick_r_px {
+            // Exact globe hit scores negative (highest priority); major planets slightly preferred over moons
+            let moon_bias = if is_planetary_moon(b.naif_id) { 3.5 * sf } else { 0.0 };
+            let score = if sphere_hit.is_some() {
+                -1000.0 + dist_m / (1e15)
+            } else {
+                d_px + moon_bias
+            };
+            if best_body.as_ref().is_none_or(|(bs, _)| score < *bs) {
+                best_body = Some((
+                    score,
+                    CursorZoomPick::SolarSystemBody {
+                        naif_id: b.naif_id,
+                        name: b.name.clone(),
+                        pos_ssb_m: bpos,
+                        radius_m: br,
+                        screen_x: sx,
+                        screen_y: sy,
+                        distance_m: dist_m,
+                    },
+                ));
+            }
+        }
+    }
+    if let Some((_, pick)) = best_body {
+        return Some(pick);
+    }
+
+    // 3. Current focused planet's own opaque surface (Blender cursor-pinned zoom onto continents/craters!)
+    if let Some((hit_pt, _)) = curr_body_hit {
+        return Some(CursorZoomPick::CurrentFrameAnchor {
+            anchor_ssb_m: hit_pt,
+        });
+    }
+
+    // 4. ALL real identified stars (`137,746` HYG v4.2 + Gaia DR3 + Exoplanet hosts) in 3D parsec-space!
+    if ctx.show_stars
+        && let Some(cat) = ctx.identified_stars
+    {
+        let star_pick_r_px = 24.0 * sf;
+        let scan_n = ctx.star_scan_limit.min(cat.stars.len());
+        let half_tan = (0.5 * camera.fov_y_rad).tan();
+        let aspect = vp_w / vp_h;
+        let mut best_star: Option<(f64, CursorZoomPick)> = None;
+
+        for (idx, st) in cat.stars.iter().take(scan_n).enumerate() {
+            if Some(idx) == current_star_idx {
+                continue;
+            }
+            let rel_pc = DVec3::from_array(st.pos_icrs_pc) - cam_pc;
+            let z = rel_pc.dot(camera.forward_icrs);
+            if z <= 1e-6 {
+                continue;
+            }
+            let ndc_x = (rel_pc.dot(camera.right_icrs) / z) / (half_tan * aspect);
+            if ndc_x.abs() > 1.15 {
+                continue;
+            }
+            let ndc_y = (rel_pc.dot(camera.up_icrs) / z) / half_tan;
+            if ndc_y.abs() > 1.15 {
+                continue;
+            }
+            let sx = (ndc_x * 0.5 + 0.5) * vp_w;
+            let sy = (0.5 - ndc_y * 0.5) * vp_h;
+            let d_px = (sx - px).hypot(sy - py);
+            if d_px > star_pick_r_px {
+                continue;
+            }
+            let dist_pc = rel_pc.length();
+            let v_cam = st.abs_mag as f64 + 5.0 * (dist_pc.max(1e-6) / 10.0).log10();
+            // Only acquire stars actually visible on screen (or tightly targeted within 6 px)
+            if v_cam > 9.2 && d_px > 6.0 * sf {
+                continue;
+            }
+            // Prefer bright named landmark stars (Sirius, Alpha Cen, Betelgeuse, Vega, Polaris) inside cursor cone!
+            let named_bonus = if !st.proper_name.is_empty() { -3.0 * sf } else { 0.0 };
+            let score = d_px + (v_cam + 2.0).max(0.0) * 1.35 * sf + named_bonus;
+            if best_star.as_ref().is_none_or(|(bs, _)| score < *bs) {
+                let r_m = (st.radius_solar as f64).clamp(0.12, 800.0) * 695_700_000.0;
+                best_star = Some((
+                    score,
+                    CursorZoomPick::IdentifiedStar {
+                        star_idx: idx,
+                        name: st.display_name(),
+                        pos_icrs_pc: st.pos_icrs_pc,
+                        radius_m: r_m,
+                        screen_x: sx as f32,
+                        screen_y: sy as f32,
+                        distance_pc: dist_pc,
+                    },
+                ));
+            }
+        }
+        if let Some((_, pick)) = best_star {
+            return Some(pick);
+        }
+    }
+
+    None
 }
 
 fn transpose3(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
@@ -1372,5 +1805,251 @@ mod tests {
         } else {
             panic!("Expected TargetOrbit");
         }
+    }
+
+    fn mock_body(naif_id: i32, name: &str, pos_m: DVec3, radius_m: f64) -> BodyRenderSnapshot {
+        BodyRenderSnapshot {
+            naif_id,
+            name: name.to_string(),
+            ssb_grid_position: GridPosition::ssb_meters(pos_m.to_array()),
+            velocity_m_s: [0.0; 3],
+            radii_m: [radius_m, radius_m, radius_m],
+            icrf_to_body_fixed: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        }
+    }
+
+    #[test]
+    fn cross_planet_zoom_handoff_earth_to_jupiter_and_mars_zero_teleport() {
+        let id_rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let sun_pos = DVec3::ZERO;
+        let earth_pos = DVec3::new(1.0 * AU_METERS, 0.0, 0.0);
+        // Place Jupiter cleanly outside Earth's 15.4° limb (~25° off-axis), and Mars tucked behind
+        // Earth (~10° off-axis) to verify BOTH unoccluded cross-planet handoff AND opaque Earth occlusion!
+        let jupiter_pos = DVec3::new(1.0 * AU_METERS + 4.8 * AU_METERS, 2.2 * AU_METERS, 0.4 * AU_METERS);
+        let mars_pos = DVec3::new(1.0 * AU_METERS + 0.65 * AU_METERS, -0.10 * AU_METERS, 0.02 * AU_METERS);
+        let bodies = vec![
+            mock_body(NAIF_SUN, "Sun", sun_pos, 695_700_000.0),
+            mock_body(NAIF_EARTH, "Earth", earth_pos, 6_378_137.0),
+            mock_body(4, "Mars", mars_pos, 3_396_190.0),
+            mock_body(5, "Jupiter", jupiter_pos, 71_492_000.0),
+        ];
+
+        // Start orbiting Earth at 24,000 km looking toward +X (Earth covers central 15.4° cone)
+        let mut cam = UniverseCamera {
+            mode: CameraMode::TargetOrbit {
+                target_naif_id: NAIF_EARTH,
+                distance_m: 24_000_000.0,
+                yaw_rad: std::f64::consts::PI, // camera on -X side of Earth looking toward +X!
+                pitch_rad: 0.0,
+            },
+            desired_distance_m: 24_000_000.0,
+            ..Default::default()
+        };
+        cam.resolve_frame(1.0, earth_pos, earth_pos, id_rot);
+        // Verify foreground Earth properly occludes Mars tucked behind Earth's opaque limb!
+        let (m_sx, m_sy, _) = cam
+            .project_ssb_to_screen(mars_pos, 1920.0, 1080.0)
+            .expect("Mars projects inside viewport behind Earth");
+        let occ_pick = pick_zoom_target_under_cursor(
+            &cam,
+            &CursorPickContext {
+                cursor_px: (m_sx as f64, m_sy as f64),
+                viewport_px: (1920.0, 1080.0),
+                scale_factor: 1.0,
+                bodies: &bodies,
+                identified_stars: None,
+                star_scan_limit: 0,
+                show_stars: false,
+                earth_pos_ssb_m: Some(earth_pos),
+                focused_sat_track: None,
+                live_satellites: &[],
+                live_flights: &[],
+                allow_earth_traffic: false,
+            },
+        )
+        .expect("cursor on Earth globe must pick Earth surface anchor");
+        assert!(
+            matches!(occ_pick, CursorZoomPick::CurrentFrameAnchor { .. }),
+            "Opaque Earth must occlude Mars behind it, got {occ_pick:?}"
+        );
+
+        // Now point cursor at unoccluded Jupiter outside Earth's limb -> MUST acquire Jupiter!
+        let (j_sx, j_sy, _) = cam
+            .project_ssb_to_screen(jupiter_pos, 1920.0, 1080.0)
+            .expect("Jupiter visible on screen");
+        let pick = pick_zoom_target_under_cursor(
+            &cam,
+            &CursorPickContext {
+                cursor_px: (j_sx as f64 + 4.0, j_sy as f64 - 3.0),
+                viewport_px: (1920.0, 1080.0),
+                scale_factor: 1.0,
+                bodies: &bodies,
+                identified_stars: None,
+                star_scan_limit: 0,
+                show_stars: false,
+                earth_pos_ssb_m: Some(earth_pos),
+                focused_sat_track: None,
+                live_satellites: &[],
+                live_flights: &[],
+                allow_earth_traffic: false,
+            },
+        )
+        .expect("cursor over Jupiter pinpoint MUST acquire Jupiter!");
+
+        match pick {
+            CursorZoomPick::SolarSystemBody { naif_id, pos_ssb_m, radius_m, .. } => {
+                assert_eq!(naif_id, 5, "Must acquire Jupiter (5)!");
+                let pos_before = cam.position_ssb_m;
+                let fwd_before = cam.forward_icrs;
+                cam.handoff_to_body_preserving_world_pose(naif_id, pos_ssb_m);
+                cam.resolve_frame(0.0, pos_ssb_m, earth_pos, id_rot);
+                let jump_m = (cam.position_ssb_m - pos_before).length();
+                let ang_err_deg = cam
+                    .forward_icrs
+                    .dot(fwd_before)
+                    .clamp(-1.0, 1.0)
+                    .acos()
+                    .to_degrees();
+                assert!(jump_m < 1.0, "Zero-teleport handoff failed: jumped {jump_m:.3} m!");
+                assert!(ang_err_deg < 1e-4, "Zero-angle-jump handoff failed: {ang_err_deg:.6}°!");
+
+                // Scroll zoom IN monotonically from 5 AU right up to Jupiter's cloud tops!
+                let mut prev_d = (cam.position_ssb_m - jupiter_pos).length();
+                for _ in 0..48 {
+                    cam.apply_pointer_zoom(1.0, jupiter_pos, Some(jupiter_pos), radius_m);
+                    cam.resolve_frame(1.0, jupiter_pos, earth_pos, id_rot);
+                    let cur_d = (cam.position_ssb_m - jupiter_pos).length();
+                    assert!(cur_d <= prev_d + 1.0, "Distance to Jupiter must monotonically decrease!");
+                    prev_d = cur_d;
+                }
+                assert!(
+                    prev_d < 500_000_000.0,
+                    "Must smoothly approach close to Jupiter (< 500k km), got {:.0} km",
+                    prev_d / 1_000.0
+                );
+            }
+            other => panic!("Expected SolarSystemBody(Jupiter), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cross_star_zoom_handoff_and_flyby_park_clean_detach() {
+        use brahmand_kernel::IdentifiedStarRecord;
+
+        let id_rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let earth_pos = DVec3::new(1.0 * AU_METERS, 0.0, 0.0);
+        let saturn_pos = DVec3::new(1.0 * AU_METERS + 9.2 * AU_METERS, -0.8 * AU_METERS, 0.2 * AU_METERS);
+        let bodies = vec![
+            mock_body(NAIF_EARTH, "Earth", earth_pos, 6_378_137.0),
+            mock_body(6, "Saturn", saturn_pos, 60_268_000.0),
+        ];
+
+        // Sirius at ~2.64 pc straight ahead in +X/+Y sky
+        let sirius_pc = [2.4, 0.9, 0.4];
+        let star_cat = IdentifiedStarCatalog {
+            stars: vec![IdentifiedStarRecord {
+                hyg_id: 32263,
+                hip: Some(32349),
+                hd: Some(48915),
+                hr: Some(2491),
+                gaia_source_id: None,
+                gliese: "Gl 244 A".into(),
+                bayer_flamsteed: "Alp CMa".into(),
+                proper_name: "Sirius".into(),
+                constellation: "CMa".into(),
+                spectral_type: "A1V".into(),
+                exoplanet_hostname: None,
+                ra_deg: 101.287,
+                dec_deg: -16.716,
+                dist_pc: 2.637,
+                distance_measured: true,
+                pos_icrs_pc: sirius_pc,
+                vel_icrs_km_s: [0.0; 3],
+                pm_ra_mas_yr: 0.0,
+                pm_dec_mas_yr: 0.0,
+                rv_km_s: 0.0,
+                v_mag: -1.46,
+                abs_mag: 1.45,
+                bv_color_index: 0.0,
+                luminosity_solar: 25.4,
+                teff_k: 9940.0,
+                radius_solar: 1.71,
+            }],
+            hyg_count: 1,
+            gaia_supplement_count: 0,
+            exoplanet_links: 0,
+        };
+
+        // Start parked off-center in Fly-By mode beside ISS on Earth (stale focus_offset_ssb_m != 0!)
+        let mut cam = UniverseCamera::default();
+        let iss_pt = earth_pos + DVec3::new(0.0, 6_800_000.0, 0.0);
+        cam.park_beside_world_point(NAIF_EARTH, earth_pos, iss_pt, DVec3::new(-1.0, 0.0, 0.0), 200.0);
+        cam.resolve_frame(1.0, earth_pos, earth_pos, id_rot);
+        assert!(cam.focus_offset_ssb_m.length() > 1_000_000.0, "Parked off-center beside ISS");
+
+        // Point cursor at Sirius and pick -> MUST acquire Sirius even while parked on ISS!
+        let (s_sx, s_sy, _) = cam
+            .project_pc_to_screen(DVec3::from_array(sirius_pc), 1920.0, 1080.0)
+            .expect("Sirius visible on screen");
+        let pick = pick_zoom_target_under_cursor(
+            &cam,
+            &CursorPickContext {
+                cursor_px: (s_sx as f64, s_sy as f64),
+                viewport_px: (1920.0, 1080.0),
+                scale_factor: 1.0,
+                bodies: &bodies,
+                identified_stars: Some(&star_cat),
+                star_scan_limit: 1,
+                show_stars: true,
+                earth_pos_ssb_m: Some(earth_pos),
+                focused_sat_track: None,
+                live_satellites: &[],
+                live_flights: &[],
+                allow_earth_traffic: false,
+            },
+        )
+        .expect("cursor over Sirius MUST acquire Sirius!");
+
+        match pick {
+            CursorZoomPick::IdentifiedStar { star_idx, pos_icrs_pc, radius_m, .. } => {
+                assert_eq!(star_idx, 0);
+                let pos_before_pc = cam.position_icrs_pc();
+                let fwd_before = cam.forward_icrs;
+                cam.handoff_to_star_preserving_world_pose(star_idx, pos_icrs_pc, radius_m);
+                cam.resolve_frame(0.0, earth_pos, earth_pos, id_rot);
+                let jump_m = (cam.position_icrs_pc() - pos_before_pc).length() * PARSEC_METERS;
+                let ang_err_deg = cam
+                    .forward_icrs
+                    .dot(fwd_before)
+                    .clamp(-1.0, 1.0)
+                    .acos()
+                    .to_degrees();
+                assert!(jump_m < 10.0, "Star handoff jumped {jump_m:.2} m!");
+                assert!(ang_err_deg < 1e-4, "Star handoff angle jumped {ang_err_deg:.6}°!");
+
+                // Scroll zoom IN monotonically from 8.6 ly straight to < 0.05 AU from Sirius!
+                let star_v = DVec3::from_array(sirius_pc);
+                let mut prev_m = (cam.position_icrs_pc() - star_v).length() * PARSEC_METERS;
+                for _ in 0..85 {
+                    cam.apply_pointer_zoom(1.0, DVec3::ZERO, None, radius_m);
+                    cam.resolve_frame(1.0, earth_pos, earth_pos, id_rot);
+                    let cur_m = (cam.position_icrs_pc() - star_v).length() * PARSEC_METERS;
+                    assert!(cur_m <= prev_m * 1.0001, "Distance to Sirius must decrease smoothly!");
+                    prev_m = cur_m;
+                }
+                assert!(
+                    prev_m < 0.05 * AU_METERS,
+                    "Must fly smoothly within 0.05 AU of Sirius, got {:.3} AU",
+                    prev_m / AU_METERS
+                );
+            }
+            other => panic!("Expected IdentifiedStar(Sirius), got {other:?}"),
+        }
+
+        // Finally, cleanly detach back to Saturn via focus_body_with_sun -> focus_offset MUST be zero!
+        cam.focus_body_with_sun(6, 60_268_000.0, saturn_pos, DVec3::ZERO);
+        assert_eq!(cam.focus_offset_ssb_m, DVec3::ZERO);
+        assert_eq!(cam.desired_focus_offset_ssb_m, DVec3::ZERO);
+        assert!(matches!(cam.mode, CameraMode::TargetOrbit { target_naif_id: 6, .. }));
     }
 }

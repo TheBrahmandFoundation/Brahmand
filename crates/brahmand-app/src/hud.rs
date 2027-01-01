@@ -156,7 +156,16 @@ pub enum HudCommand {
     ClearInspectorFocus,
 }
 
-/// Realism Leap (Build 206/207) live telemetry & search slice embedded in `HudState`.
+/// Subtle cursor hover acquisition target shown when pointing at another planet, moon, or star.
+#[derive(Debug, Clone)]
+pub struct HoverTargetIndicator {
+    pub screen_x: f32,
+    pub screen_y: f32,
+    pub label: String,
+    pub is_star: bool,
+}
+
+/// Realism Leap (Build 206/207/208) live telemetry & search slice embedded in `HudState`.
 pub struct RealismHudState<'a> {
     pub search_query_buf: &'a mut String,
     pub sat_mask: SatelliteVisibilityMask,
@@ -176,6 +185,7 @@ pub struct RealismHudState<'a> {
     pub identified_stars: Option<&'a IdentifiedStarCatalog>,
     pub focused_star_idx: Option<usize>,
     pub moon_catalog: Option<&'a PlanetaryMoonCatalog>,
+    pub hover_target: Option<&'a HoverTargetIndicator>,
 }
 
 impl<'a> RealismHudState<'a> {
@@ -202,6 +212,7 @@ impl<'a> RealismHudState<'a> {
             identified_stars: None,
             focused_star_idx: None,
             moon_catalog: None,
+            hover_target: None,
         }
     }
 }
@@ -539,6 +550,63 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
             Pos2::new(pill_rect.min.x + 7.0, pill_rect.min.y + 4.0),
             galley,
             core_col,
+        );
+    }
+
+    // 1c. Subtle Cross-Target Cursor Hover Acquisition Reticle (Build 208: indicates another planet/star ready for scroll-zoom!)
+    if state.active_scale == CosmicScaleTab::SolarSystem
+        && let Some(hov) = state.realism.hover_target
+        && hov.screen_x >= vp_left
+        && hov.screen_x <= vp_right
+        && hov.screen_y >= vp_top
+        && hov.screen_y <= vp_bottom
+    {
+        let p = Pos2::new(hov.screen_x, hov.screen_y);
+        let ring_col = if hov.is_star {
+            Color32::from_rgba_unmultiplied(251, 191, 36, 220)
+        } else {
+            Color32::from_rgba_unmultiplied(127, 217, 107, 230)
+        };
+        let r = 14.0_f32;
+        let arm = 5.0_f32;
+        for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            let corner = Pos2::new(p.x + sx * r, p.y + sy * r);
+            bg_painter.line_segment(
+                [corner, Pos2::new(corner.x - sx * arm, corner.y)],
+                Stroke::new(1.5, ring_col),
+            );
+            bg_painter.line_segment(
+                [corner, Pos2::new(corner.x, corner.y - sy * arm)],
+                Stroke::new(1.5, ring_col),
+            );
+        }
+        let galley = bg_painter.layout_no_wrap(hov.label.clone(), FontId::monospace(10.2), ring_col);
+        let sz = galley.size();
+        let pill_x = if p.x + 18.0 + sz.x + 14.0 <= vp_right {
+            p.x + 18.0
+        } else {
+            (p.x - 18.0 - sz.x - 14.0).max(vp_left)
+        };
+        let pill_y = (p.y - sz.y * 0.5 - 4.0).clamp(vp_top, (vp_bottom - sz.y - 8.0).max(vp_top));
+        let pill_rect = egui::Rect::from_min_size(
+            Pos2::new(pill_x, pill_y),
+            egui::Vec2::new(sz.x + 14.0, sz.y + 8.0),
+        );
+        bg_painter.rect_filled(
+            pill_rect,
+            6.0,
+            Color32::from_rgba_unmultiplied(8, 14, 22, 226),
+        );
+        bg_painter.rect_stroke(
+            pill_rect,
+            6.0,
+            Stroke::new(1.0, ring_col),
+            egui::StrokeKind::Inside,
+        );
+        bg_painter.galley(
+            Pos2::new(pill_rect.min.x + 7.0, pill_rect.min.y + 4.0),
+            galley,
+            ring_col,
         );
     }
     }
@@ -1752,17 +1820,30 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                                 .size(9.4)
                                 .color(pal.txt_primary),
                             );
-                            if let Some(host) = &star.exoplanet_hostname
-                                && ui
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
                                     .small_button(
-                                        RichText::new(format!("Open Confirmed Exoplanets ({host})"))
-                                            .size(10.0)
-                                            .color(pal.gold),
+                                        RichText::new("▸ Fly To Star")
+                                            .size(9.8)
+                                            .color(pal.accent),
                                     )
                                     .clicked()
-                            {
-                                cmds.push(HudCommand::FlyToExoplanetSystem(host.clone()));
-                            }
+                                {
+                                    cmds.push(HudCommand::FlyToIdentifiedStar(star_idx));
+                                }
+                                if let Some(host) = &star.exoplanet_hostname
+                                    && ui
+                                        .small_button(
+                                            RichText::new(format!("Exoplanets ({host})"))
+                                                .size(9.8)
+                                                .color(pal.gold),
+                                        )
+                                        .clicked()
+                                {
+                                    cmds.push(HudCommand::FlyToExoplanetSystem(host.clone()));
+                                }
+                            });
                         });
                     ui.add_space(6.0);
                 }

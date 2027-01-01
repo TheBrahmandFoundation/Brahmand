@@ -31,16 +31,16 @@ use brahmand_kernel::{
     CURATED_WORLD_OBSERVER_PRESETS, CantileverFemConfig, DeepSkyKind, Duration, Epoch,
     ExoplanetFilterPreset, ExoplanetRecord, ExoplanetSystemCatalog, ExtragalacticObject,
     FirstRunStep, ForceConfig, FrameTimeGovernor, GaiaStarRecord, GroundedOmniverseBrief,
-    IdentifiedStarCatalog, J2000_JD, JULIAN_YEAR_DAYS, LanguageTrack, LiveFlightTracker,
-    LiveObserverLocation, LiveSatelliteTracker, LiveSkySnapshot, LocationProvider, LocationSource,
-    MAJOR_SOLAR_SYSTEM_BODIES, NAIF_CHARON, NAIF_EARTH, NAIF_JUPITER_BARYCENTER,
-    NAIF_MARS_BARYCENTER, NAIF_MERCURY_BARYCENTER, NAIF_MOON, NAIF_NEPTUNE_BARYCENTER,
-    NAIF_PLUTO_BARYCENTER, NAIF_SATURN_BARYCENTER, NAIF_SSB, NAIF_SUN, NAIF_URANUS_BARYCENTER,
-    NAIF_VENUS_BARYCENTER, NIST_MATERIALS, NeoCloseApproachRecord, ObserverLocation,
-    OfficialDatasetManifest, OmniverseKernel, OmniverseTelemetryContext, OpenNgcObject,
-    PLUTO_CHARON_MASS_RATIO, PerformanceTier, PolicyImpactScenario, RenderFrameSnapshot,
-    SUN_GALACTIC_Z0_KPC, SUN_GALACTOCENTRIC_R0_KPC, SatelliteOmmRecord, SatelliteVisibilityMask,
-    SbdbAsteroidRecord, StartupGateState, StrictAllowlistCurlTransport,
+    IdentifiedStarCatalog, J2000_JD, JULIAN_YEAR_DAYS, LY_PER_PARSEC, LanguageTrack,
+    LiveFlightTracker, LiveObserverLocation, LiveSatelliteTracker, LiveSkySnapshot,
+    LocationProvider, LocationSource, MAJOR_SOLAR_SYSTEM_BODIES, NAIF_CHARON, NAIF_EARTH,
+    NAIF_JUPITER_BARYCENTER, NAIF_MARS_BARYCENTER, NAIF_MERCURY_BARYCENTER, NAIF_MOON,
+    NAIF_NEPTUNE_BARYCENTER, NAIF_PLUTO_BARYCENTER, NAIF_SATURN_BARYCENTER, NAIF_SSB, NAIF_SUN,
+    NAIF_URANUS_BARYCENTER, NAIF_VENUS_BARYCENTER, NIST_MATERIALS, NeoCloseApproachRecord,
+    ObserverLocation, OfficialDatasetManifest, OmniverseKernel, OmniverseTelemetryContext,
+    OpenNgcObject, PARSEC_METERS, PLUTO_CHARON_MASS_RATIO, PerformanceTier, PolicyImpactScenario,
+    RenderFrameSnapshot, SUN_GALACTIC_Z0_KPC, SUN_GALACTOCENTRIC_R0_KPC, SatelliteOmmRecord,
+    SatelliteVisibilityMask, SbdbAsteroidRecord, StartupGateState, StrictAllowlistCurlTransport,
     StrictAllowlistFlightCurlTransport, SystemLocationProvider, TileCacheManager, TwilightPhase,
     brahmand_config_dir, clear_manual_override,
     compute_body_motion_telemetry, compute_habitable_zone_au, compute_live_sky,
@@ -59,14 +59,15 @@ use brahmand_kernel::{
     sub_solar_point_deg, write_encrypted_backup_to_destination,
 };
 use brahmand_render::{
-    BrahmandRenderer, CameraMode, CosmicSceneMode, ExoplanetPlanetRenderItem,
-    ExoplanetSystemRenderView, OrbitPolyline, RenderSceneInput, ResolvedStarRenderItem,
-    ScreenProjection, TouchGestureController, UniverseCamera,
+    BrahmandRenderer, CameraMode, CosmicSceneMode, CursorPickContext, CursorZoomPick,
+    ExoplanetPlanetRenderItem, ExoplanetSystemRenderView, OrbitPolyline, RenderSceneInput,
+    ResolvedStarRenderItem, ScreenProjection, TouchGestureController, UniverseCamera,
+    pick_zoom_target_under_cursor,
 };
 
 use crate::hud::{
-    HudCommand, HudState, HudTheme, RealismHudState, apply_spatial_glass_theme, draw_spatial_hud,
-    install_native_os_fonts,
+    HoverTargetIndicator, HudCommand, HudState, HudTheme, RealismHudState,
+    apply_spatial_glass_theme, draw_spatial_hud, install_native_os_fonts,
 };
 use crate::labs_hud::{CosmicScaleTab, OmniverseLabsData, UniverseOverlay};
 use crate::onboarding_hud::OnboardingUiState;
@@ -2088,6 +2089,10 @@ struct GpuAppState {
     tile_cache: TileCacheManager,
     governor: FrameTimeGovernor,
     last_projections: Vec<ScreenProjection>,
+    hover_target: Option<HoverTargetIndicator>,
+    last_hover_update: Instant,
+    last_click_time: Option<Instant>,
+    last_click_pos: Option<(f64, f64)>,
     dragging: bool,
     panning: bool,
     modifiers: ModifiersState,
@@ -2342,6 +2347,10 @@ impl ApplicationHandler for BrahmandDesktopApp {
             tile_cache,
             governor,
             last_projections: Vec::new(),
+            hover_target: None,
+            last_hover_update: now,
+            last_click_time: None,
+            last_click_pos: None,
             dragging: false,
             panning: false,
             modifiers: ModifiersState::empty(),
@@ -2404,6 +2413,15 @@ impl ApplicationHandler for BrahmandDesktopApp {
                         && s.drag_distance_px < 6.0
                         && let Some((cx, cy)) = s.last_cursor
                     {
+                        let now_click = Instant::now();
+                        let is_double_click = s.last_click_time.is_some_and(|t| {
+                            now_click.duration_since(t).as_millis() <= 360
+                        }) && s.last_click_pos.is_some_and(|(lx, ly)| {
+                            (cx - lx).hypot(cy - ly) <= 12.0 * s.window.scale_factor().max(1.0)
+                        });
+                        s.last_click_time = Some(now_click);
+                        s.last_click_pos = Some((cx, cy));
+
                         let scale_f = s.window.scale_factor().max(1.0);
                         let px = cx as f32;
                         let py = cy as f32;
@@ -2426,70 +2444,105 @@ impl ApplicationHandler for BrahmandDesktopApp {
                                 }
                             }
                         } else if s.active_scale == CosmicScaleTab::SolarSystem {
-                            // Try clicking a live 3D satellite, live 3D aircraft, or real identified 3D star!
+                            // Try clicking a live 3D flight, live 3D satellite, different planet, or ANY real identified 3D star!
                             let vp_w = s.surface_config.width as f32;
                             let vp_h = s.surface_config.height as f32;
                             let pick_r = (18.0 * scale_f) as f32;
                             let mut picked = false;
-                            if let Ok(snap_pick) = s.kernel.snapshot()
-                                && let Some(ep) = find_ssb(&snap_pick.bodies, NAIF_EARTH)
-                            {
-                                if s.show_flights {
-                                    let mut best_fl: Option<(String, f32)> = None;
-                                    for fl in s.flight_tracker.cached_snapshot() {
-                                        let pos = ep + DVec3::from_array(fl.icrs_rel_earth_m);
-                                        if let Some((sx, sy, _)) = s.camera.project_ssb_to_screen(pos, vp_w, vp_h) {
-                                            let d = (sx - px).hypot(sy - py);
-                                            if d <= pick_r && best_fl.as_ref().is_none_or(|(_, bd)| d < *bd) {
-                                                best_fl = Some((fl.icao24.clone(), d));
+                            if let Ok(snap_pick) = s.kernel.snapshot() {
+                                let ep_opt = find_ssb(&snap_pick.bodies, NAIF_EARTH);
+                                if let Some(ep) = ep_opt {
+                                    if s.show_flights {
+                                        let mut best_fl: Option<(String, f32)> = None;
+                                        for fl in s.flight_tracker.cached_snapshot() {
+                                            let pos = ep + DVec3::from_array(fl.icrs_rel_earth_m);
+                                            if let Some((sx, sy, _)) = s.camera.project_ssb_to_screen(pos, vp_w, vp_h) {
+                                                let d = (sx - px).hypot(sy - py);
+                                                if d <= pick_r && best_fl.as_ref().is_none_or(|(_, bd)| d < *bd) {
+                                                    best_fl = Some((fl.icao24.clone(), d));
+                                                }
                                             }
                                         }
+                                        if let Some((icao, _)) = best_fl {
+                                            s.focused_flight_icao24 = Some(icao);
+                                            s.focused_sat_norad = None;
+                                            s.focused_star_idx = None;
+                                            picked = true;
+                                        }
                                     }
-                                    if let Some((icao, _)) = best_fl {
-                                        s.focused_flight_icao24 = Some(icao);
-                                        s.focused_sat_norad = None;
-                                        s.focused_star_idx = None;
-                                        picked = true;
-                                    }
-                                }
-                                if !picked && s.sat_mask.any_enabled() {
-                                    let mut best_sat: Option<(u64, f32)> = None;
-                                    for sat in s.sat_tracker.continuous_states() {
-                                        let pos = ep + DVec3::from_array(sat.icrs_rel_earth_m);
-                                        if let Some((sx, sy, _)) = s.camera.project_ssb_to_screen(pos, vp_w, vp_h) {
-                                            let d = (sx - px).hypot(sy - py);
-                                            if d <= pick_r && best_sat.is_none_or(|(_, bd)| d < bd) {
-                                                best_sat = Some((sat.norad_id, d));
+                                    if !picked && s.sat_mask.any_enabled() {
+                                        let mut best_sat: Option<(u64, f32)> = None;
+                                        for sat in s.sat_tracker.continuous_states() {
+                                            let pos = ep + DVec3::from_array(sat.icrs_rel_earth_m);
+                                            if let Some((sx, sy, _)) = s.camera.project_ssb_to_screen(pos, vp_w, vp_h) {
+                                                let d = (sx - px).hypot(sy - py);
+                                                if d <= pick_r && best_sat.is_none_or(|(_, bd)| d < bd) {
+                                                    best_sat = Some((sat.norad_id, d));
+                                                }
                                             }
                                         }
-                                    }
-                                    if let Some((norad, _)) = best_sat {
-                                        s.focused_sat_norad = Some(norad);
-                                        s.focused_flight_icao24 = None;
-                                        s.focused_star_idx = None;
-                                        picked = true;
-                                    }
-                                }
-                            }
-                            if !picked && s.show_gaia_stars {
-                                // Click-to-inspect any bright real identified star in 3D parsec-space!
-                                let mut best_star: Option<(usize, f32)> = None;
-                                for (idx, st) in s.identified_stars.stars.iter().take(12_000).enumerate() {
-                                    if let Some((sx, sy, _)) = s.camera.project_pc_to_screen(
-                                        DVec3::from_array(st.pos_icrs_pc),
-                                        vp_w,
-                                        vp_h,
-                                    ) {
-                                        let d = (sx - px).hypot(sy - py);
-                                        if d <= pick_r && best_star.is_none_or(|(_, bd)| d < bd) {
-                                            best_star = Some((idx, d));
+                                        if let Some((norad, _)) = best_sat {
+                                            s.focused_sat_norad = Some(norad);
+                                            s.focused_flight_icao24 = None;
+                                            s.focused_star_idx = None;
+                                            picked = true;
                                         }
                                     }
                                 }
-                                if let Some((sidx, _)) = best_star {
-                                    s.focused_star_idx = Some(sidx);
-                                    s.focused_sat_norad = None;
-                                    s.focused_flight_icao24 = None;
+                                if !picked {
+                                    // Unified occlusion-aware all-scene picker covers ALL 46 Solar System bodies & ALL 137,746 real stars!
+                                    let click_pick = pick_zoom_target_under_cursor(
+                                        &s.camera,
+                                        &CursorPickContext {
+                                            cursor_px: (cx, cy),
+                                            viewport_px: (vp_w as f64, vp_h as f64),
+                                            scale_factor: scale_f,
+                                            bodies: &snap_pick.bodies,
+                                            identified_stars: Some(&s.identified_stars),
+                                            star_scan_limit: s.identified_stars.stars.len(),
+                                            show_stars: s.show_gaia_stars,
+                                            earth_pos_ssb_m: ep_opt,
+                                            focused_sat_track: None,
+                                            live_satellites: &[],
+                                            live_flights: &[],
+                                            allow_earth_traffic: false,
+                                        },
+                                    );
+                                    match click_pick {
+                                        Some(CursorZoomPick::SolarSystemBody { naif_id, .. }) => {
+                                            focus_naif(s, naif_id);
+                                        }
+                                        Some(CursorZoomPick::IdentifiedStar {
+                                            star_idx,
+                                            name,
+                                            pos_icrs_pc,
+                                            radius_m,
+                                            distance_pc,
+                                            ..
+                                        }) => {
+                                            s.focused_star_idx = Some(star_idx);
+                                            s.focused_sat_norad = None;
+                                            s.focused_flight_icao24 = None;
+                                            if is_double_click {
+                                                s.camera.focus_identified_star(
+                                                    star_idx,
+                                                    pos_icrs_pc,
+                                                    radius_m,
+                                                    radius_m * 4.8,
+                                                );
+                                                s.ava_last_reply = format!(
+                                                    "[T] Interstellar flight to ★ {name} ({:.2} ly) — double-click lock active!",
+                                                    distance_pc * LY_PER_PARSEC
+                                                );
+                                            } else {
+                                                s.ava_last_reply = format!(
+                                                    "[T] Selected ★ {name} ({:.2} ly) — scroll in over it or double-click / press '▸ Fly To Star' to zoom straight there!",
+                                                    distance_pc * LY_PER_PARSEC
+                                                );
+                                            }
+                                        }
+                                        _ => {}
+                                    }
                                 }
                             }
                         }
@@ -2505,6 +2558,7 @@ impl ApplicationHandler for BrahmandDesktopApp {
                     let dx = position.x - lx;
                     let dy = position.y - ly;
                     if s.panning {
+                        s.hover_target = None;
                         s.drag_distance_px += dx.hypot(dy);
                         s.user_moved_camera = true;
                         if s.active_scale == CosmicScaleTab::SolarSystem {
@@ -2516,6 +2570,7 @@ impl ApplicationHandler for BrahmandDesktopApp {
                             s.cosmic_pitch = (s.cosmic_pitch + dy * 0.005).clamp(-1.45, 1.45);
                         }
                     } else if s.dragging {
+                        s.hover_target = None;
                         s.drag_distance_px += dx.hypot(dy);
                         s.user_moved_camera = true;
                         if s.active_scale == CosmicScaleTab::SolarSystem {
@@ -2525,7 +2580,13 @@ impl ApplicationHandler for BrahmandDesktopApp {
                             s.cosmic_yaw += dx * 0.005;
                             s.cosmic_pitch = (s.cosmic_pitch + dy * 0.005).clamp(-1.45, 1.45);
                         }
+                    } else if s.active_scale == CosmicScaleTab::SolarSystem
+                        && s.last_hover_update.elapsed().as_millis() >= 45
+                    {
+                        update_cursor_hover_target(s, (position.x, position.y));
                     }
+                } else if egui_resp.consumed {
+                    s.hover_target = None;
                 }
                 s.last_cursor = Some((position.x, position.y));
             }
@@ -2717,6 +2778,11 @@ fn toggle_memkernel(s: &mut GpuAppState) {
 fn focus_my_location(s: &mut GpuAppState) {
     s.active_scale = CosmicScaleTab::SolarSystem;
     s.selected_body = NAIF_EARTH;
+    s.saved_solar_target = NAIF_EARTH;
+    s.focused_star_idx = None;
+    s.focused_sat_norad = None;
+    s.focused_flight_icao24 = None;
+    s.hover_target = None;
     let epoch = s.kernel.current_epoch();
     let earth_rot = s
         .kernel
@@ -2752,7 +2818,11 @@ fn snap_to_live_now(s: &mut GpuAppState) {
 fn focus_naif(s: &mut GpuAppState, naif_id: i32) {
     s.active_scale = CosmicScaleTab::SolarSystem;
     s.selected_body = naif_id;
+    s.saved_solar_target = naif_id;
     s.focused_star_idx = None;
+    s.focused_sat_norad = None;
+    s.focused_flight_icao24 = None;
+    s.hover_target = None;
     s.user_moved_camera = true;
     if naif_id == NAIF_EARTH {
         focus_my_location(s);
@@ -3090,6 +3160,22 @@ fn render_interactive_frame(s: &mut GpuAppState) {
     let scale_factor = s.window.scale_factor().max(1.0) as f32;
     let logical_w = (s.surface_config.width as f32) / scale_factor;
     let logical_h = (s.surface_config.height as f32) / scale_factor;
+    // Convert physical-pixel renderer projections to egui logical points so Retina 2x displays
+    // draw every planet/moon reticle & label at exact 0.0 px alignment over the 3D rendered body!
+    let hud_projections: Vec<ScreenProjection> = stats
+        .projections
+        .iter()
+        .map(|p| ScreenProjection {
+            naif_id: p.naif_id,
+            name: p.name.clone(),
+            screen_x: p.screen_x / scale_factor,
+            screen_y: p.screen_y / scale_factor,
+            distance_m: p.distance_m,
+            apparent_radius_px: p.apparent_radius_px / scale_factor,
+            apparent_magnitude: p.apparent_magnitude,
+            accent_rgb: p.accent_rgb,
+        })
+        .collect();
     let obs_pin = if s.active_scale == CosmicScaleTab::SolarSystem {
         active_cam.project_earth_surface_point(
             &s.live_observer.observer,
@@ -3110,7 +3196,7 @@ fn render_interactive_frame(s: &mut GpuAppState) {
             epoch,
             snapshot: &snap,
             camera: &s.camera,
-            projections: &stats.projections,
+            projections: &hud_projections,
             selected_body: s.selected_body,
             selected_gravity,
             selected_radii_km,
@@ -3182,6 +3268,7 @@ fn render_interactive_frame(s: &mut GpuAppState) {
                 identified_stars: Some(&s.identified_stars),
                 focused_star_idx: s.focused_star_idx,
                 moon_catalog: Some(s.kernel.moons()),
+                hover_target: s.hover_target.as_ref(),
             },
         };
         cmds = draw_spatial_hud(ui.ctx(), &mut hs);
@@ -3282,6 +3369,11 @@ fn render_interactive_frame(s: &mut GpuAppState) {
             }
             HudCommand::FocusTrueScaleSolarSystem => {
                 s.selected_body = NAIF_SUN;
+                s.saved_solar_target = NAIF_SUN;
+                s.focused_star_idx = None;
+                s.focused_sat_norad = None;
+                s.focused_flight_icao24 = None;
+                s.hover_target = None;
                 s.user_moved_camera = true;
                 s.camera.focus_solar_system_true_scale();
             }
@@ -3773,9 +3865,79 @@ fn render_interactive_frame(s: &mut GpuAppState) {
     }
 }
 
-/// Blender-style pointer-anchored zoom + zero-reset continuous scale transitions
-/// (`SolarSystem <-> MilkyWayGalaxy <-> ExtragalacticCosmos`), shared by `MouseWheel`,
-/// trackpad `PinchGesture`, and multi-touch `Touch` gestures!
+/// Throttled hover acquisition preview so hovering any DIFFERENT planet, moon, or visible real
+/// star shows a subtle corner-bracket reticle (`Scroll to Zoom`) right before the user scrolls in!
+fn update_cursor_hover_target(s: &mut GpuAppState, cursor_px: (f64, f64)) {
+    s.last_hover_update = Instant::now();
+    let Ok(snap) = s.kernel.snapshot() else {
+        s.hover_target = None;
+        return;
+    };
+    let sf = s.window.scale_factor().max(1.0);
+    let vp_w = s.surface_config.width.max(1) as f64;
+    let vp_h = s.surface_config.height.max(1) as f64;
+    let earth_pos = find_ssb(&snap.bodies, NAIF_EARTH);
+    let pick = pick_zoom_target_under_cursor(
+        &s.camera,
+        &CursorPickContext {
+            cursor_px,
+            viewport_px: (vp_w, vp_h),
+            scale_factor: sf,
+            bodies: &snap.bodies,
+            identified_stars: Some(&s.identified_stars),
+            star_scan_limit: 20_000,
+            show_stars: s.show_gaia_stars,
+            earth_pos_ssb_m: earth_pos,
+            focused_sat_track: None,
+            live_satellites: &[],
+            live_flights: &[],
+            allow_earth_traffic: false,
+        },
+    );
+    s.hover_target = match pick {
+        Some(CursorZoomPick::SolarSystemBody {
+            name,
+            screen_x,
+            screen_y,
+            distance_m,
+            ..
+        }) => {
+            let d_txt = if distance_m >= 0.05 * AU_METERS {
+                format!("{:.2} AU", distance_m / AU_METERS)
+            } else if distance_m >= 1_000_000_000.0 {
+                format!("{:.2}M km", distance_m / 1_000_000_000.0)
+            } else {
+                format!("{:.0} km", distance_m / 1_000.0)
+            };
+            Some(HoverTargetIndicator {
+                screen_x: screen_x / (sf as f32),
+                screen_y: screen_y / (sf as f32),
+                label: format!("▸ {name} · {d_txt} · Scroll to Zoom"),
+                is_star: false,
+            })
+        }
+        Some(CursorZoomPick::IdentifiedStar {
+            name,
+            screen_x,
+            screen_y,
+            distance_pc,
+            ..
+        }) => Some(HoverTargetIndicator {
+            screen_x: screen_x / (sf as f32),
+            screen_y: screen_y / (sf as f32),
+            label: format!(
+                "★ {name} · {:.2} ly · Scroll to Zoom",
+                distance_pc * LY_PER_PARSEC
+            ),
+            is_star: true,
+        }),
+        _ => None,
+    };
+}
+
+/// Unified Blender-style pointer-anchored zoom + zero-teleport cross-planet & cross-star target
+/// handoff + zero-reset cosmic scale transitions (`SolarSystem <-> MilkyWayGalaxy <-> ExtragalacticCosmos`),
+/// shared by `MouseWheel`, macOS trackpad `PinchGesture`, and cross-platform multi-touch `Touch`!
 fn handle_pointer_zoom(s: &mut GpuAppState, scroll: f64, cursor_px: Option<(f64, f64)>) {
     if !scroll.is_finite() || scroll.abs() < 1e-7 {
         return;
@@ -3783,98 +3945,135 @@ fn handle_pointer_zoom(s: &mut GpuAppState, scroll: f64, cursor_px: Option<(f64,
     s.user_moved_camera = true;
     match s.active_scale {
         CosmicScaleTab::SolarSystem => {
-            let target_id = match s.camera.mode {
+            let mut target_id = match s.camera.mode {
                 CameraMode::TargetOrbit { target_naif_id, .. } => target_naif_id,
                 _ => s.selected_body,
             };
-            let min_r = body_radius_m_for_id(s, target_id);
+            let mut min_r = body_radius_m_for_id(s, target_id);
             let mut anchor_ssb: Option<DVec3> = None;
             let mut target_pos_ssb = DVec3::ZERO;
+            let sf = s.window.scale_factor().max(1.0);
+            let vp_w = s.surface_config.width.max(1) as f64;
+            let vp_h = s.surface_config.height.max(1) as f64;
 
             if let Ok(snap) = s.kernel.snapshot() {
                 target_pos_ssb = find_ssb(&snap.bodies, target_id).unwrap_or(DVec3::ZERO);
-                let earth_pos = find_ssb(&snap.bodies, NAIF_EARTH).unwrap_or(DVec3::ZERO);
+                let earth_pos = find_ssb(&snap.bodies, NAIF_EARTH);
                 if let Some((px, py)) = cursor_px {
-                    let vp_w = s.surface_config.width.max(1) as f64;
-                    let vp_h = s.surface_config.height.max(1) as f64;
-                    let ray_origin = s.camera.position_ssb_m;
-                    let ray_dir = s.camera.screen_ray_icrs(px, py, vp_w, vp_h);
+                    let allow_traffic = s.sat_mask.any_enabled() || s.show_flights;
+                    let pick = pick_zoom_target_under_cursor(
+                        &s.camera,
+                        &CursorPickContext {
+                            cursor_px: (px, py),
+                            viewport_px: (vp_w, vp_h),
+                            scale_factor: sf,
+                            bodies: &snap.bodies,
+                            identified_stars: Some(&s.identified_stars),
+                            star_scan_limit: s.identified_stars.stars.len(),
+                            show_stars: s.show_gaia_stars,
+                            earth_pos_ssb_m: earth_pos,
+                            focused_sat_track: if s.sat_mask.any_enabled() && s.sat_mask.show_orbit_paths {
+                                s.sat_tracker.cached_track_ref()
+                            } else {
+                                None
+                            },
+                            live_satellites: if s.sat_mask.any_enabled() {
+                                s.sat_tracker.continuous_states()
+                            } else {
+                                &[]
+                            },
+                            live_flights: if s.show_flights {
+                                s.flight_tracker.cached_snapshot()
+                            } else {
+                                &[]
+                            },
+                            allow_earth_traffic: allow_traffic,
+                        },
+                    );
 
-                    // 1. Highest priority: cursor over a focused satellite's orbital path (park & watch fly-by!)
-                    if s.sat_mask.any_enabled()
-                        && s.sat_mask.show_orbit_paths
-                        && let Some(track) = s.sat_tracker.cached_track_ref()
-                    {
-                        anchor_ssb = UniverseCamera::ray_pick_orbit_path_ssb(
-                            ray_origin,
-                            ray_dir,
-                            earth_pos,
-                            &track.icrs_rel_earth_pts_m,
-                            0.042,
-                        );
-                    }
-                    // 2. Cursor near any visible 3D satellite or live flight -> anchor at its corridor point!
-                    if anchor_ssb.is_none()
-                        && target_id == NAIF_EARTH
-                        && (ray_origin - earth_pos).length() < 0.25 * AU_METERS
-                    {
-                        let mut best_ang = 0.032_f64; // ~1.8° cursor pick cone
-                        if s.show_flights {
-                            for fl in s.flight_tracker.cached_snapshot().iter().take(600) {
-                                let p = earth_pos + DVec3::from_array(fl.icrs_rel_earth_m);
-                                let rel = p - ray_origin;
-                                let d = rel.length();
-                                if d > 20.0 {
-                                    let ang = (rel / d).dot(ray_dir).clamp(-1.0, 1.0).acos();
-                                    if ang < best_ang {
-                                        best_ang = ang;
-                                        anchor_ssb = Some(p);
+                    // On zoom-IN: seamlessly hand off to ANY different planet, moon, Sun, or real star under cursor
+                    // with ZERO camera position jump and ZERO look-angle jump!
+                    if scroll > 0.0 {
+                        match pick {
+                            Some(CursorZoomPick::SolarSystemBody {
+                                naif_id,
+                                name,
+                                pos_ssb_m,
+                                radius_m,
+                                ..
+                            }) => {
+                                s.camera.handoff_to_body_preserving_world_pose(naif_id, pos_ssb_m);
+                                s.selected_body = naif_id;
+                                s.saved_solar_target = naif_id;
+                                s.focused_star_idx = None;
+                                s.focused_sat_norad = None;
+                                s.focused_flight_icao24 = None;
+                                s.hover_target = None;
+                                target_id = naif_id;
+                                target_pos_ssb = pos_ssb_m;
+                                min_r = radius_m;
+                                anchor_ssb = Some(pos_ssb_m);
+                                s.ava_last_reply = format!(
+                                    "[T] Pointer zoom acquired {name} — flying continuously at true 1:1 scale!"
+                                );
+                            }
+                            Some(CursorZoomPick::IdentifiedStar {
+                                star_idx,
+                                name,
+                                pos_icrs_pc,
+                                radius_m,
+                                distance_pc,
+                                ..
+                            }) => {
+                                s.camera.handoff_to_star_preserving_world_pose(
+                                    star_idx,
+                                    pos_icrs_pc,
+                                    radius_m,
+                                );
+                                s.focused_star_idx = Some(star_idx);
+                                s.focused_sat_norad = None;
+                                s.focused_flight_icao24 = None;
+                                s.hover_target = None;
+                                s.camera.apply_pointer_zoom(scroll, DVec3::ZERO, None, radius_m);
+                                s.ava_last_reply = format!(
+                                    "[T] Pointer zoom acquired ★ {name} ({:.2} ly) — continuous interstellar approach active!",
+                                    distance_pc * LY_PER_PARSEC
+                                );
+                                return;
+                            }
+                            Some(CursorZoomPick::CurrentFrameAnchor { anchor_ssb_m }) => {
+                                anchor_ssb = Some(anchor_ssb_m);
+                            }
+                            None => {
+                                // Empty space: use focal plane when comfortably distant, or let anti-stall glide forward!
+                                if matches!(s.camera.mode, CameraMode::TargetOrbit { .. })
+                                    && s.camera.desired_distance_m > 250.0
+                                {
+                                    let ray_origin = s.camera.position_ssb_m;
+                                    let ray_dir = s.camera.screen_ray_icrs(px, py, vp_w, vp_h);
+                                    let pivot = target_pos_ssb + s.camera.desired_focus_offset_ssb_m;
+                                    let denom = ray_dir.dot(s.camera.forward_icrs);
+                                    if denom > 0.15 {
+                                        let t = (pivot - ray_origin).dot(s.camera.forward_icrs) / denom;
+                                        if t > 20.0 && t.is_finite() {
+                                            anchor_ssb = Some(ray_origin + ray_dir * t);
+                                        }
                                     }
                                 }
                             }
                         }
-                        if s.sat_mask.any_enabled() {
-                            for sat in s.sat_tracker.continuous_states().iter().take(600) {
-                                let p = earth_pos + DVec3::from_array(sat.icrs_rel_earth_m);
-                                let rel = p - ray_origin;
-                                let d = rel.length();
-                                if d > 20.0 {
-                                    let ang = (rel / d).dot(ray_dir).clamp(-1.0, 1.0).acos();
-                                    if ang < best_ang {
-                                        best_ang = ang;
-                                        anchor_ssb = Some(p);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // 3. Exact planetary / lunar ellipsoid surface intersection under cursor!
-                    if anchor_ssb.is_none() {
-                        anchor_ssb = UniverseCamera::ray_intersect_sphere_ssb(
-                            ray_origin,
-                            ray_dir,
-                            target_pos_ssb,
-                            min_r,
-                        );
-                    }
-                    // 4. Fallback focal plane through current pivot (zoom smoothly into empty space / rings)
-                    if anchor_ssb.is_none() {
-                        let pivot = target_pos_ssb + s.camera.desired_focus_offset_ssb_m;
-                        let denom = ray_dir.dot(s.camera.forward_icrs);
-                        if denom > 0.15 {
-                            let t = (pivot - ray_origin).dot(s.camera.forward_icrs) / denom;
-                            if t > 20.0 && t.is_finite() {
-                                anchor_ssb = Some(ray_origin + ray_dir * t);
-                            }
-                        }
+                    } else if let Some(CursorZoomPick::CurrentFrameAnchor { anchor_ssb_m }) = pick {
+                        anchor_ssb = Some(anchor_ssb_m);
                     }
                 }
             }
 
+            let _ = target_id;
             s.camera
                 .apply_pointer_zoom(scroll, target_pos_ssb, anchor_ssb, min_r);
 
-            // Smooth zero-reset transition out to Milky Way Galaxy at 250 AU (preserving exact camera angles!)
+            // Smooth zero-reset transition out to Milky Way Galaxy at 250 AU (or 500 pc from a star),
+            // preserving exact camera orientation & target!
             if let CameraMode::TargetOrbit {
                 yaw_rad,
                 pitch_rad,
@@ -3890,7 +4089,22 @@ fn handle_pointer_zoom(s: &mut GpuAppState, scroll: f64, cursor_px: Option<(f64,
                 s.camera.desired_distance_m = 242.0 * AU_METERS;
                 s.active_scale = CosmicScaleTab::MilkyWayGalaxy;
                 s.cosmic_dist = 0.50;
+                s.hover_target = None;
                 s.ava_last_reply = "[T] Seamless zoom crossed 250 AU -> 3D Milky Way Galaxy (camera orientation & target preserved).".into();
+            } else if let CameraMode::TargetStarOrbit {
+                yaw_rad,
+                pitch_rad,
+                ..
+            } = s.camera.mode
+                && scroll < 0.0
+                && s.camera.desired_distance_m >= 500.0 * PARSEC_METERS
+            {
+                s.cosmic_yaw = yaw_rad;
+                s.cosmic_pitch = pitch_rad.clamp(-1.45, 1.45);
+                s.active_scale = CosmicScaleTab::MilkyWayGalaxy;
+                s.cosmic_dist = 1.2;
+                s.hover_target = None;
+                s.ava_last_reply = "[T] Seamless zoom crossed 500 pc -> 3D Milky Way Galaxy (orientation preserved).".into();
             }
         }
         CosmicScaleTab::ExoplanetSystem => {

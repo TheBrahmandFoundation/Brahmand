@@ -599,6 +599,7 @@ pub async fn run_realism_leap_verify_captures(out_dir: &Path) {
                         identified_stars: Some(&identified_stars),
                         focused_star_idx,
                         moon_catalog: Some(kernel.moons()),
+                        hover_target: None,
                     },
                 };
                 let _ = draw_spatial_hud(ui.ctx(), &mut hs);
