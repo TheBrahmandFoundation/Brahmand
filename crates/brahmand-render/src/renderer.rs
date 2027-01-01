@@ -20,17 +20,18 @@ use std::path::Path;
 use wgpu::util::DeviceExt;
 
 use brahmand_kernel::{
-    AU_METERS, BodyRenderSnapshot, CraftClass, DeepSkyKind, EXTRAGALACTIC_LANDMARKS,
-    ExoplanetHostSystem, ExtragalacticObject, GaiaStarRecord, IdentifiedStarCatalog,
-    IdentifiedStarRecord, LiveFlightState, LiveSatelliteState, NAIF_EARTH,
-    NAIF_JUPITER_BARYCENTER, NAIF_MARS_BARYCENTER, NAIF_MERCURY_BARYCENTER, NAIF_MOON,
-    NAIF_NEPTUNE_BARYCENTER, NAIF_PLUTO_BARYCENTER, NAIF_SATURN_BARYCENTER, NAIF_SUN, NAIF_TITAN,
-    NAIF_TRITON, NAIF_URANUS_BARYCENTER, NAIF_VENUS_BARYCENTER, OpenNgcObject, PARSEC_METERS,
-    PerformanceTier, PlanetaryMoonCatalog, SUN_GALACTIC_Z0_KPC, SUN_GALACTOCENTRIC_R0_KPC,
-    SatelliteCategory, SatelliteOrbitTrack, SbdbAsteroidRecord, SolarActiveRegionSnapshot,
-    SpeedTelemetry, SphericalQuadtreeSelector, TileCacheManager, TileKey, TileLayerKind,
-    apparent_visual_magnitude, blackbody_rgb_from_bp_rp, blackbody_rgb_from_teff,
-    cosmic_motion_telemetry, galactic_vec_to_icrs, is_planetary_moon,
+    AU_METERS, BlackHoleRecord, BodyRenderSnapshot, CraftClass, DeepSkyKind,
+    EXTRAGALACTIC_LANDMARKS, ExoplanetHostSystem, ExtragalacticObject, GaiaStarRecord,
+    IdentifiedStarCatalog, IdentifiedStarRecord, LY_PER_PARSEC, LiveDeepSpaceMissionState,
+    LiveFlightState, LiveSatelliteState, NAIF_EARTH, NAIF_JUPITER_BARYCENTER,
+    NAIF_MARS_BARYCENTER, NAIF_MERCURY_BARYCENTER, NAIF_MOON, NAIF_NEPTUNE_BARYCENTER,
+    NAIF_PLUTO_BARYCENTER, NAIF_SATURN_BARYCENTER, NAIF_SUN, NAIF_TITAN, NAIF_TRITON,
+    NAIF_URANUS_BARYCENTER, NAIF_VENUS_BARYCENTER, NamedExtragalacticCatalog, NebulaRecord,
+    OpenNgcObject, PARSEC_METERS, PerformanceTier, PlanetaryMoonCatalog, SUN_GALACTIC_Z0_KPC,
+    SUN_GALACTOCENTRIC_R0_KPC, SatelliteCategory, SatelliteOrbitTrack, SbdbAsteroidRecord,
+    SgrAStarOrbit, SolarActiveRegionSnapshot, SpeedTelemetry, SphericalQuadtreeSelector,
+    TileCacheManager, TileKey, TileLayerKind, apparent_visual_magnitude, blackbody_rgb_from_bp_rp,
+    blackbody_rgb_from_teff, cosmic_motion_telemetry, galactic_vec_to_icrs, is_planetary_moon,
     known_galactic_landmark_distance_kpc, moon_parent_barycenter_id,
     propagate_gaia_star_icrs_at_year, sbdb_asteroid_heliocentric_icrs_au,
 };
@@ -39,8 +40,9 @@ use crate::atlas::TileAtlasGpu;
 use crate::camera::{CameraMode, UniverseCamera};
 use crate::craft_meshes::{CraftInstance, CraftVertex, build_craft_mesh};
 use crate::mesh::{
-    LineVertex, MarkerInstance, PointInstance, SphereVertex, build_cdlod_patch_grid,
-    build_saturn_ring_disk, build_solar_prominence_arches, build_unit_sphere,
+    BlackHoleInstance, LineVertex, MarkerInstance, NebulaInstance, PointInstance, SphereVertex,
+    build_cdlod_patch_grid, build_saturn_ring_disk, build_solar_prominence_arches,
+    build_unit_sphere,
 };
 use crate::textures::TextureBank;
 
@@ -49,6 +51,9 @@ const PATCH_UNIFORM_STRIDE: usize = 256;
 const MAX_GPU_PATCHES: usize = 256;
 const MAX_GPU_SATELLITES: usize = 16_000;
 const MAX_GPU_FLIGHTS: usize = 12_000;
+const MAX_GPU_MISSIONS: usize = 64;
+const MAX_GPU_NEBULAE: usize = 64;
+const MAX_GPU_BLACK_HOLES: usize = 32;
 /// Maximum GPU-instanced full lit 3D PBR spacecraft + airliner models drawn simultaneously per frame.
 const MAX_GPU_3D_CRAFT: usize = 2_048;
 /// Synthetic slot ID used when elevating a nearby identified star into a resolved 3D star sphere.
@@ -198,6 +203,12 @@ pub struct RenderSceneInput<'a> {
     pub show_asteroids: bool,
     pub show_satellites: bool,
     pub show_flights: bool,
+    /// Toggle active multi-country deep-space missions, planetary orbiters & Voyagers 1 & 2.
+    pub show_missions: bool,
+    /// Toggle Milky Way star-forming nebulae, planetary nebulae, SNRs & dark molecular dust clouds.
+    pub show_nebulae: bool,
+    /// Toggle real identified black holes (relativistic accretion disks, photon rings & jets).
+    pub show_black_holes: bool,
     /// Toggle orbital wake streaks, contrail trails, and focused satellite 3D orbit/ground paths.
     pub show_craft_trails: bool,
     pub show_velocity_vectors: bool,
@@ -207,9 +218,18 @@ pub struct RenderSceneInput<'a> {
     pub exoplanet_system: Option<&'a ExoplanetSystemRenderView>,
     pub live_satellites: &'a [LiveSatelliteState],
     pub live_flights: &'a [LiveFlightState],
+    pub live_missions: &'a [LiveDeepSpaceMissionState],
+    pub mission_orbits: &'a [OrbitPolyline],
     pub focused_sat_track: Option<&'a SatelliteOrbitTrack>,
     pub focused_sat_norad: Option<u64>,
     pub focused_flight_icao24: Option<&'a str>,
+    pub focused_mission_id: Option<&'a str>,
+    pub nebulae: &'a [NebulaRecord],
+    pub black_holes: &'a [BlackHoleRecord],
+    pub sgr_a_s_stars: &'a [SgrAStarOrbit],
+    pub focused_nebula_id: Option<&'a str>,
+    pub focused_black_hole_id: Option<&'a str>,
+    pub named_extragalactic: Option<&'a NamedExtragalacticCatalog>,
     pub nearby_resolved_star: Option<&'a ResolvedStarRenderItem>,
     pub tile_cache: Option<&'a mut TileCacheManager>,
     /// True only in deterministic headless `--verify-*` captures; interactive mode is strictly async (`<= 2` tiles/frame).
@@ -264,6 +284,9 @@ pub struct BrahmandRenderer {
     cosmic_pipeline: wgpu::RenderPipeline,
     marker_pipeline: wgpu::RenderPipeline,
     craft_pipeline: wgpu::RenderPipeline,
+    mw_disk_pipeline: wgpu::RenderPipeline,
+    nebula_pipeline: wgpu::RenderPipeline,
+    bh_pipeline: wgpu::RenderPipeline,
 
     sphere_vb: wgpu::Buffer,
     sphere_ib: wgpu::Buffer,
@@ -289,7 +312,7 @@ pub struct BrahmandRenderer {
     uranus_ring_ib: wgpu::Buffer,
     uranus_ring_index_count: u32,
 
-    craft_meshes: [(wgpu::Buffer, wgpu::Buffer, u32); 6],
+    craft_meshes: [(wgpu::Buffer, wgpu::Buffer, u32); CraftClass::COUNT],
     craft_inst_vb: wgpu::Buffer,
 
     line_vb: wgpu::Buffer,
@@ -307,11 +330,17 @@ pub struct BrahmandRenderer {
 
     sat_vb: wgpu::Buffer,
     flight_vb: wgpu::Buffer,
+    mission_marker_vb: wgpu::Buffer,
+    nebula_vb: wgpu::Buffer,
+    bh_vb: wgpu::Buffer,
     // Pre-allocated per-frame scratch buffers (zero heap churn at 120 FPS!)
     line_verts_scratch: Vec<LineVertex>,
     sat_markers_scratch: Vec<MarkerInstance>,
     flight_markers_scratch: Vec<MarkerInstance>,
-    craft_buckets_scratch: [Vec<CraftInstance>; 6],
+    mission_markers_scratch: Vec<MarkerInstance>,
+    nebula_scratch: Vec<NebulaInstance>,
+    bh_scratch: Vec<BlackHoleInstance>,
+    craft_buckets_scratch: [Vec<CraftInstance>; CraftClass::COUNT],
     craft_packed_scratch: Vec<CraftInstance>,
 
     pub textures: TextureBank,
@@ -801,7 +830,7 @@ impl BrahmandRenderer {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("point_fs"),
+                entry_point: Some("star_fs"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: color_format,
                     blend: Some(additive_blend),
@@ -966,6 +995,114 @@ impl BrahmandRenderer {
             cache: None,
         });
 
+        let mw_disk_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("milky_way_barred_spiral_disk_pipeline"),
+            layout: Some(&sky_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("mw_disk_vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("mw_disk_fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let nebula_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("volumetric_nebula_dust_pipeline"),
+            layout: Some(&sky_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("nebula_vs"),
+                buffers: &[Some(NebulaInstance::layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("nebula_fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let bh_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("relativistic_black_hole_pipeline"),
+            layout: Some(&sky_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("bh_vs"),
+                buffers: &[Some(BlackHoleInstance::layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("bh_fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let (sphere_verts, sphere_idx) = build_unit_sphere(128, 80);
         let sphere_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("unit_sphere_vb"),
@@ -1015,7 +1152,7 @@ impl BrahmandRenderer {
             usage: wgpu::BufferUsages::INDEX,
         });
 
-        // Upload all 6 multi-part parametric lit PBR 3D vehicle meshes once!
+        // Upload all 11 multi-part parametric lit PBR 3D spacecraft & airliner meshes once!
         let all_craft_classes = [
             CraftClass::SpaceStation,
             CraftClass::LeoStarlink,
@@ -1023,6 +1160,11 @@ impl BrahmandRenderer {
             CraftClass::GeoWeather,
             CraftClass::SpaceTelescope,
             CraftClass::Airliner,
+            CraftClass::JwstTelescope,
+            CraftClass::VoyagerProbe,
+            CraftClass::PlanetaryOrbiter,
+            CraftClass::SolarProbe,
+            CraftClass::NewHorizonsProbe,
         ];
         let craft_meshes = all_craft_classes.map(|cls| {
             let (cv, ci) = build_craft_mesh(cls);
@@ -1064,6 +1206,24 @@ impl BrahmandRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let mission_marker_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("deep_space_missions_vb"),
+            size: (MAX_GPU_MISSIONS * std::mem::size_of::<MarkerInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let nebula_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("volumetric_nebula_vb"),
+            size: (MAX_GPU_NEBULAE * std::mem::size_of::<NebulaInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bh_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("relativistic_bh_vb"),
+            size: (MAX_GPU_BLACK_HOLES * std::mem::size_of::<BlackHoleInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         let depth_view = create_depth_view(device, width.max(1), height.max(1));
 
@@ -1089,6 +1249,9 @@ impl BrahmandRenderer {
             cosmic_pipeline,
             marker_pipeline,
             craft_pipeline,
+            mw_disk_pipeline,
+            nebula_pipeline,
+            bh_pipeline,
             sphere_vb,
             sphere_ib,
             sphere_index_count: sphere_idx.len() as u32,
@@ -1124,9 +1287,15 @@ impl BrahmandRenderer {
             cosmos_count: 0,
             sat_vb,
             flight_vb,
+            mission_marker_vb,
+            nebula_vb,
+            bh_vb,
             line_verts_scratch: Vec::with_capacity(16_384),
             sat_markers_scratch: Vec::with_capacity(4_096),
             flight_markers_scratch: Vec::with_capacity(4_096),
+            mission_markers_scratch: Vec::with_capacity(MAX_GPU_MISSIONS),
+            nebula_scratch: Vec::with_capacity(MAX_GPU_NEBULAE),
+            bh_scratch: Vec::with_capacity(MAX_GPU_BLACK_HOLES),
             craft_buckets_scratch: std::array::from_fn(|_| Vec::with_capacity(512)),
             craft_packed_scratch: Vec::with_capacity(MAX_GPU_3D_CRAFT),
             textures,
@@ -1374,94 +1543,56 @@ impl BrahmandRenderer {
         self.galaxy_vb = Some(buf);
     }
 
-    /// Upload ALL `25,000` Cosmicflows-4 + real `OpenNGC` extragalactic galaxies into ONE batched
-    /// GPU instanced buffer (`10^26 m` Cosmic Web in 1 draw call!).
+    /// Upload STRICTLY NAMED extragalactic galaxies & clusters (`1:1` with `NamedExtragalacticCatalog` —
+    /// HARD INVARIANT: ZERO unnamed dots EVER uploaded to GPU!).
+    pub fn upload_named_extragalactic_cosmos(
+        &mut self,
+        device: &wgpu::Device,
+        catalog: &NamedExtragalacticCatalog,
+    ) {
+        let mut instances = Vec::with_capacity(catalog.records.len());
+        for rec in &catalog.records {
+            if rec.display_name.trim().is_empty() {
+                continue; // Hard zero-unnamed-dots guard!
+            }
+            instances.push(PointInstance {
+                pos_size: [
+                    rec.pos_icrs_mpc[0] as f32,
+                    rec.pos_icrs_mpc[1] as f32,
+                    rec.pos_icrs_mpc[2] as f32,
+                    rec.size_px,
+                ],
+                color_alpha: [
+                    rec.color_rgb[0],
+                    rec.color_rgb[1],
+                    rec.color_rgb[2],
+                    rec.alpha,
+                ],
+            });
+        }
+        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("named_extragalactic_cosmos_instances"),
+            contents: bytemuck::cast_slice(&instances),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        self.cosmos_count = instances.len() as u32;
+        self.cosmos_vb = Some(buf);
+    }
+
+    /// Upload ALL verified Cosmicflows-4 + real `OpenNGC` extragalactic galaxies via `NamedExtragalacticCatalog`
+    /// enforcing the strict zero-unnamed-dots invariant!
     pub fn upload_extragalactic_cosmos(
         &mut self,
         device: &wgpu::Device,
         galaxies: &[ExtragalacticObject],
         openngc: &[OpenNgcObject],
     ) {
-        let mut instances =
-            Vec::with_capacity(galaxies.len() + openngc.len() + EXTRAGALACTIC_LANDMARKS.len() + 1);
-        for g in galaxies {
-            let ra = g.ra_deg.to_radians();
-            let dec = g.dec_deg.to_radians();
-            let (sd, cd) = dec.sin_cos();
-            let (sr, cr) = ra.sin_cos();
-            let d = g.distance_mpc;
-            let t = (g.redshift_z / 0.06).clamp(0.0, 1.0) as f32;
-            let rgb = if t < 0.25 {
-                let u = t / 0.25;
-                [0.55 + 0.15 * u, 0.88, 0.96 - 0.35 * u]
-            } else if t < 0.55 {
-                let u = (t - 0.25) / 0.30;
-                [0.70 + 0.28 * u, 0.88 - 0.12 * u, 0.61 - 0.28 * u]
-            } else {
-                let u = (t - 0.55) / 0.45;
-                [0.98 - 0.18 * u, 0.76 - 0.34 * u, 0.33 + 0.55 * u]
-            };
-            let richness = (g.group_members as f32).ln_1p().clamp(0.0, 4.0);
-            let size_px = 2.6 + richness * 1.15;
-            let alpha = (0.58 + richness * 0.14).clamp(0.52, 0.96);
-            instances.push(PointInstance {
-                pos_size: [
-                    (d * cd * cr) as f32,
-                    (d * cd * sr) as f32,
-                    (d * sd) as f32,
-                    size_px,
-                ],
-                color_alpha: [rgb[0], rgb[1], rgb[2], alpha],
-            });
-        }
-        // Include real OpenNGC catalog galaxies (`G` / `GPair` / `GGroup`) in the local supercluster shell!
-        for obj in openngc {
-            if !matches!(obj.kind, DeepSkyKind::Galaxy | DeepSkyKind::GalaxyPairOrGroup) {
-                continue;
-            }
-            let ra = obj.ra_deg.to_radians();
-            let dec = obj.dec_deg.to_radians();
-            let (sd, cd) = dec.sin_cos();
-            let (sr, cr) = ra.sin_cos();
-            // Estimate photometric distance shell from real V-magnitude (calibrated M_V ~ -20.5)
-            let vmag = obj.v_mag.unwrap_or(13.8).clamp(4.0, 17.5);
-            let d_mpc = (10.0_f64.powf((vmag + 20.5 - 25.0) / 5.0)).clamp(0.8, 140.0);
-            instances.push(PointInstance {
-                pos_size: [
-                    (d_mpc * cd * cr) as f32,
-                    (d_mpc * cd * sr) as f32,
-                    (d_mpc * sd) as f32,
-                    2.8,
-                ],
-                color_alpha: [0.68, 0.88, 1.0, 0.65],
-            });
-        }
-        for lm in EXTRAGALACTIC_LANDMARKS {
-            let ra = lm.ra_deg.to_radians();
-            let dec = lm.dec_deg.to_radians();
-            let (sd, cd) = dec.sin_cos();
-            let (sr, cr) = ra.sin_cos();
-            instances.push(PointInstance {
-                pos_size: [
-                    (lm.distance_mpc * cd * cr) as f32,
-                    (lm.distance_mpc * cd * sr) as f32,
-                    (lm.distance_mpc * sd) as f32,
-                    7.4,
-                ],
-                color_alpha: [0.50, 0.90, 0.44, 0.95],
-            });
-        }
-        instances.push(PointInstance {
-            pos_size: [0.0, 0.0, 0.0, 9.0],
-            color_alpha: [0.50, 0.95, 0.45, 0.98],
-        });
-        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("cosmicflows_extragalactic_instances"),
-            contents: bytemuck::cast_slice(&instances),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        self.cosmos_count = instances.len() as u32;
-        self.cosmos_vb = Some(buf);
+        let lms: Vec<(&str, f64, f64, f64, f64)> = EXTRAGALACTIC_LANDMARKS
+            .iter()
+            .map(|l| (l.name, l.ra_deg, l.dec_deg, l.distance_mpc, l.redshift_z))
+            .collect();
+        let strict = NamedExtragalacticCatalog::build_strict(galaxies, openngc, &lms);
+        self.upload_named_extragalactic_cosmos(device, &strict);
     }
 
     pub fn loaded_galaxy_count(&self) -> usize {
@@ -1655,7 +1786,9 @@ impl BrahmandRenderer {
         let cam_rel_sun_au = (scene.camera.position_ssb_m - sun_pos) / AU_METERS;
         let cam_dist_au = match scene.camera.mode {
             CameraMode::TargetOrbit { distance_m, .. } => distance_m / AU_METERS,
-            CameraMode::LiveEarthSky { .. } | CameraMode::TargetStarOrbit { .. } => 0.0,
+            CameraMode::LiveEarthSky { .. }
+            | CameraMode::TargetStarOrbit { .. }
+            | CameraMode::TargetDeepSkyOrbit { .. } => 0.0,
             CameraMode::FreeFlight { .. } => cam_rel_sun_au.length(),
         };
         let asteroid_vis = if scene.show_asteroids && live_sky_flag < 0.5 && !in_interstellar {
@@ -1877,15 +2010,19 @@ impl BrahmandRenderer {
         }
 
         // Upload live 3D PBR spacecraft & airliners (seamless distance LOD!) + glowing wakes/contrails
-        // + distant background marker glints!
+        // + active multi-country deep-space missions & Voyagers 1 & 2 + distant background markers!
         let mut sat_draw_count = 0u32;
         let mut flight_draw_count = 0u32;
-        let mut craft_ranges: [(u32, u32); 6] = [(0, 0); 6];
+        let mut mission_marker_draw_count = 0u32;
+        let mut craft_ranges: [(u32, u32); CraftClass::COUNT] = [(0, 0); CraftClass::COUNT];
         for b in &mut self.craft_buckets_scratch {
             b.clear();
         }
         self.sat_markers_scratch.clear();
         self.flight_markers_scratch.clear();
+        self.mission_markers_scratch.clear();
+        self.nebula_scratch.clear();
+        self.bh_scratch.clear();
 
         let max_3d_per_group = match scene.performance_tier {
             PerformanceTier::Tier3Cinema => 512usize,
@@ -2180,9 +2317,409 @@ impl BrahmandRenderer {
             }
         }
 
-        // Pack all 6 3D PBR craft class buckets contiguously into one GPU instance buffer!
+        // Build 209 (#3 & #4): Render ALL 26 Active Multi-Country Deep-Space Missions & Voyagers 1 & 2!
+        let mut mission_projections: Vec<ScreenProjection> = Vec::new();
+        if live_sky_flag < 0.5 && scene.show_missions && !scene.live_missions.is_empty() && cam_dist_sol_pc < 0.02 {
+            // Optional curved mission trajectories when orbits are toggled ON or a mission is focused
+            if scene.show_orbits || scene.focused_mission_id.is_some() {
+                for orbit in scene.mission_orbits {
+                    let is_focused_orb = scene
+                        .focused_mission_id
+                        .is_some_and(|fid| {
+                            scene
+                                .live_missions
+                                .iter()
+                                .position(|m| m.id == fid)
+                                .is_some_and(|idx| orbit.naif_id == -500 - (idx as i32))
+                        });
+                    if !scene.show_orbits && !is_focused_orb {
+                        continue;
+                    }
+                    let mut col = orbit.color;
+                    if is_focused_orb {
+                        col[3] = (col[3] * 2.2).min(0.92);
+                    }
+                    for pair in orbit.points_ssb_m.windows(2) {
+                        if self.line_verts_scratch.len() + 2 > line_cap {
+                            break;
+                        }
+                        let p0 = to_virtual_camera_relative(
+                            DVec3::from_array(pair[0]) - scene.camera.position_ssb_m,
+                        )
+                        .0;
+                        let p1 = to_virtual_camera_relative(
+                            DVec3::from_array(pair[1]) - scene.camera.position_ssb_m,
+                        )
+                        .0;
+                        self.line_verts_scratch.push(LineVertex {
+                            position: p0.to_array(),
+                            color: col,
+                        });
+                        self.line_verts_scratch.push(LineVertex {
+                            position: p1.to_array(),
+                            color: col,
+                        });
+                    }
+                }
+            }
+
+            for m in scene.live_missions {
+                let m_ssb = DVec3::from_array(m.pos_ssb_m);
+                let rel_cam = m_ssb - scene.camera.position_ssb_m;
+                let dist_cam_m = rel_cam.length();
+                if dist_cam_m <= 0.1 {
+                    continue;
+                }
+                let is_focused = scene.focused_mission_id == Some(m.id.as_str());
+                let (virt_p, scale_f) = to_virtual_camera_relative(rel_cam);
+                let cls = CraftClass::from_mission_mesh(m.mesh_class);
+                let agency_rgb: [f32; 3] = match m.agency.as_str() {
+                    "ISRO" => [1.0, 0.62, 0.22],
+                    "ESA" | "ESA/JAXA" => [0.36, 0.78, 1.0],
+                    "JAXA" => [0.98, 0.42, 0.56],
+                    "KARI" => [0.46, 0.90, 0.96],
+                    "UAE/MBRSC" => [0.98, 0.84, 0.34],
+                    "CNSA" => [1.0, 0.40, 0.32],
+                    _ => [0.56, 0.96, 0.68],
+                };
+                // Promote to full 3D lit PBR spacecraft mesh up close (< 0.08 AU) or whenever focused!
+                let promote_3d = is_focused || dist_cam_m < 0.08 * AU_METERS;
+                if promote_3d {
+                    let vel = DVec3::from_array(m.vel_ssb_m_s);
+                    let to_sun = (sun_pos - m_ssb).normalize_or_zero();
+                    let fwd = if m.mesh_class == brahmand_kernel::MissionMeshKind::SolarProbe {
+                        to_sun // Heat shield faces the Sun!
+                    } else if vel.length_squared() > 1.0 {
+                        vel.normalize()
+                    } else {
+                        to_sun
+                    };
+                    let ref_up = if fwd.z.abs() < 0.9 { DVec3::Z } else { DVec3::X };
+                    let up = (ref_up - fwd * ref_up.dot(fwd)).normalize_or_zero();
+                    let phys_span_virt = (m.wingspan_m.max(2.5) * scale_f) as f32;
+                    let virt_d = virt_p.length().max(0.01);
+                    let scale_virt = if dist_cam_m < 25_000.0 {
+                        phys_span_virt // Exact 1:1 physical meter scale right beside JWST / Voyager / Chandrayaan-2!
+                    } else if is_focused {
+                        (virt_d * 0.032).clamp(phys_span_virt, 480.0)
+                    } else {
+                        (virt_d * 0.012).clamp(phys_span_virt, 180.0)
+                    };
+                    self.craft_buckets_scratch[cls as usize].push(CraftInstance {
+                        pos_scale: [virt_p.x, virt_p.y, virt_p.z, scale_virt],
+                        forward_focus: [
+                            fwd.x as f32,
+                            fwd.y as f32,
+                            fwd.z as f32,
+                            if is_focused { 1.0 } else { 0.0 },
+                        ],
+                        up_sunlit: [up.x as f32, up.y as f32, up.z as f32, 1.0],
+                        tint_phase: [
+                            agency_rgb[0],
+                            agency_rgb[1],
+                            agency_rgb[2],
+                            (m.mission_idx as f32) * 0.037,
+                        ],
+                    });
+                }
+                if (!promote_3d || dist_cam_m > 50_000.0)
+                    && self.mission_markers_scratch.len() < MAX_GPU_MISSIONS
+                {
+                    self.mission_markers_scratch.push(MarkerInstance {
+                        pos_size: [
+                            virt_p.x,
+                            virt_p.y,
+                            virt_p.z,
+                            if is_focused { 9.5 } else { 6.2 },
+                        ],
+                        color_kind: [agency_rgb[0], agency_rgb[1], agency_rgb[2], 0.0],
+                        heading_alpha: [0.0, 0.0, 1.0, if is_focused { 0.98 } else { 0.88 }],
+                    });
+                }
+
+                // Emit crisp non-vague HUD projection (`Name · Agency · Distance`) for visible/nearby/landmark missions!
+                let is_landmark_probe = matches!(
+                    m.id.as_str(),
+                    "voyager-1"
+                        | "voyager-2"
+                        | "jwst"
+                        | "aditya-l1"
+                        | "new-horizons"
+                        | "parker-solar-probe"
+                        | "chandrayaan-2"
+                        | "juno"
+                        | "europa-clipper"
+                );
+                let near_parent = m.center_naif_id == scene.selected_body && dist_cam_m < 0.06 * AU_METERS;
+                if (is_focused || near_parent || (is_landmark_probe && dist_cam_m > 5_000.0))
+                    && let Some((sx, sy, _)) = scene.camera.project_ssb_to_screen(
+                        m_ssb,
+                        self.width as f32,
+                        self.height as f32,
+                    )
+                {
+                    let dist_tag = if m.helio_dist_au >= 2.0 {
+                        format!("{:.1} AU · {:.1} lh", m.helio_dist_au, m.earth_light_hours)
+                    } else if dist_cam_m < 1_000_000.0 {
+                        format!("{:.1} km", dist_cam_m / 1_000.0)
+                    } else {
+                        format!("{:.2}M km", dist_cam_m / 1_000_000_000.0)
+                    };
+                    mission_projections.push(ScreenProjection {
+                        naif_id: -500 - (m.mission_idx as i32),
+                        name: format!("{} ({}) · {}", m.short_name, m.agency, dist_tag),
+                        screen_x: sx,
+                        screen_y: sy,
+                        distance_m: dist_cam_m,
+                        apparent_radius_px: if is_focused { 10.0 } else { 5.0 },
+                        apparent_magnitude: -2.0,
+                        accent_rgb: [
+                            (agency_rgb[0] * 255.0) as u8,
+                            (agency_rgb[1] * 255.0) as u8,
+                            (agency_rgb[2] * 255.0) as u8,
+                        ],
+                    });
+                }
+            }
+            if !self.mission_markers_scratch.is_empty() {
+                queue.write_buffer(
+                    &self.mission_marker_vb,
+                    0,
+                    bytemuck::cast_slice(&self.mission_markers_scratch),
+                );
+                mission_marker_draw_count = self.mission_markers_scratch.len() as u32;
+            }
+        }
+
+        // Build 209 (#7): Prepare Volumetric 3D Milky Way Nebulae & Dark Molecular Dust Clouds!
+        if live_sky_flag < 0.5 && scene.show_nebulae && !scene.nebulae.is_empty() {
+            for (idx, neb) in scene.nebulae.iter().take(MAX_GPU_NEBULAE).enumerate() {
+                let neb_pc = DVec3::from_array(neb.pos_icrs_pc());
+                let rel_m = scene.camera.relative_meters_from_pc(neb.pos_icrs_pc());
+                let dist_m = rel_m.length();
+                let dist_pc = dist_m / PARSEC_METERS;
+                if dist_pc <= 1e-6 {
+                    continue;
+                }
+                let (virt_p, scale_f) = to_virtual_camera_relative(rel_m);
+                let virt_d = virt_p.length().max(1.0);
+                // Real physical angular size `(radius_pc / dist_pc)` with gentle minimum sky visibility
+                // so M42 Orion, M16 Eagle Pillars, Carina, Horsehead & Coalsack look rich from Earth AND explode in 3D up close!
+                let ang_rad = (neb.radius_pc / dist_pc).atan();
+                let is_focused = scene.focused_nebula_id == Some(neb.id.as_str());
+                let min_ang = if is_focused { 0.06 } else { 0.014 };
+                let eff_ang = ang_rad.max(min_ang).min(1.15);
+                let ext = ((eff_ang.tan() as f32) * virt_d).clamp(0.5, virt_d * 1.45);
+                let _ = scale_f;
+                self.nebula_scratch.push(NebulaInstance {
+                    pos_extent: [virt_p.x, virt_p.y, virt_p.z, ext],
+                    primary_kind: [
+                        neb.primary_rgb[0],
+                        neb.primary_rgb[1],
+                        neb.primary_rgb[2],
+                        neb.kind.shader_kind_f32(),
+                    ],
+                    secondary_seed: [
+                        neb.secondary_rgb[0],
+                        neb.secondary_rgb[1],
+                        neb.secondary_rgb[2],
+                        (idx as f32 + 1.0) * 1.37,
+                    ],
+                });
+                if (is_focused || dist_pc < 450.0)
+                    && let Some((sx, sy, _)) = scene.camera.project_pc_to_screen(
+                        neb_pc,
+                        self.width as f32,
+                        self.height as f32,
+                    )
+                {
+                    mission_projections.push(ScreenProjection {
+                        naif_id: -600 - (idx as i32),
+                        name: format!("{} · {:.0} ly", neb.name, dist_pc * LY_PER_PARSEC),
+                        screen_x: sx,
+                        screen_y: sy,
+                        distance_m: dist_pc * PARSEC_METERS,
+                        apparent_radius_px: 8.0,
+                        apparent_magnitude: -1.0,
+                        accent_rgb: [
+                            (neb.primary_rgb[0].max(0.35) * 255.0) as u8,
+                            (neb.primary_rgb[1].max(0.35) * 255.0) as u8,
+                            (neb.primary_rgb[2].max(0.45) * 255.0) as u8,
+                        ],
+                    });
+                }
+            }
+            if !self.nebula_scratch.is_empty() {
+                queue.write_buffer(&self.nebula_vb, 0, bytemuck::cast_slice(&self.nebula_scratch));
+            }
+        }
+
+        // Build 209 (#9 & #10): Prepare Real Identified Black Holes (Relativistic Accretion Disk,
+        // Photon Ring, Gravitational Lensing & Jets) + Sgr A* Orbiting Nuclear S-Stars (`S2`, `S0-102`, `S4716`)!
+        if live_sky_flag < 0.5 && scene.show_black_holes && !scene.black_holes.is_empty() {
+            for (idx, bh) in scene.black_holes.iter().take(MAX_GPU_BLACK_HOLES).enumerate() {
+                let is_focused = scene.focused_black_hole_id == Some(bh.id.as_str());
+                // Only render nearby Milky Way / focused black holes inside SolarSystem/Interstellar mode
+                if !is_focused && !bh.is_milky_way_or_local() {
+                    continue;
+                }
+                let bh_pc = DVec3::from_array(bh.pos_icrs_pc());
+                let rel_m = scene.camera.relative_meters_from_pc(bh.pos_icrs_pc());
+                let dist_m = rel_m.length();
+                let dist_pc = dist_m / PARSEC_METERS;
+                if dist_m <= 10.0 {
+                    continue;
+                }
+                let (virt_p, scale_f) = to_virtual_camera_relative(rel_m);
+                let virt_d = virt_p.length().max(0.05);
+                // True physical accretion disk outer radius (`~24 * R_s`), boosted cleanly to dramatic
+                // visible scale when inspecting a black hole so the horizon, photon ring & warped disk shine!
+                let phys_disk_m = bh.schwarzschild_radius_m().max(30_000.0) * 24.0;
+                let phys_disk_virt = (phys_disk_m * scale_f) as f32;
+                let visual_r = if is_focused {
+                    (virt_d * 0.28).max(phys_disk_virt)
+                } else if dist_m < phys_disk_m * 150.0 {
+                    (virt_d * 0.22).max(phys_disk_virt)
+                } else {
+                    (virt_d * 0.012).max(phys_disk_virt)
+                };
+                // Deterministic 3D spin axis tilted by real inclination!
+                let incl = bh.disk_inclination_deg.to_radians() as f32;
+                let phi = (idx as f32) * 1.13 + 0.4;
+                let axis = Vec3::new(incl.sin() * phi.cos(), incl.sin() * phi.sin(), incl.cos()).normalize();
+                self.bh_scratch.push(BlackHoleInstance {
+                    pos_radius: [virt_p.x, virt_p.y, virt_p.z, visual_r],
+                    axis_jet: [
+                        axis.x,
+                        axis.y,
+                        axis.z,
+                        if bh.has_relativistic_jet { 1.0 } else { 0.0 },
+                    ],
+                    params: [
+                        bh.kerr_spin as f32,
+                        incl,
+                        if is_focused { 1.38 } else { 1.05 },
+                        (idx as f32) * 0.71,
+                    ],
+                });
+
+                // When flying close to Sagittarius A*, draw the real GRAVITY-measured orbiting S-stars (`S2`, `S0-102`, `S4716`)!
+                if bh.id == "sgr-a-star" && dist_pc < 0.25 {
+                    for (si, sstar) in scene.sgr_a_s_stars.iter().enumerate() {
+                        let a_m = sstar.semi_major_au * AU_METERS;
+                        let e = sstar.eccentricity;
+                        let inc = sstar.inclination_deg.to_radians();
+                        let om = (si as f64) * 1.45;
+                        let segs = 64usize;
+                        let mut prev_v: Option<Vec3> = None;
+                        for k in 0..=segs {
+                            let ea = (k as f64 / segs as f64) * std::f64::consts::TAU;
+                            let x_orb = a_m * (ea.cos() - e);
+                            let y_orb = a_m * (1.0 - e * e).sqrt() * ea.sin();
+                            let p_rel = DVec3::new(
+                                x_orb * om.cos() - y_orb * inc.cos() * om.sin(),
+                                x_orb * om.sin() + y_orb * inc.cos() * om.cos(),
+                                y_orb * inc.sin(),
+                            );
+                            let vp = to_virtual_camera_relative(rel_m + p_rel).0;
+                            if let Some(pv) = prev_v
+                                && self.line_verts_scratch.len() + 2 <= line_cap
+                            {
+                                self.line_verts_scratch.push(LineVertex {
+                                    position: pv.to_array(),
+                                    color: [0.62, 0.86, 1.0, 0.62],
+                                });
+                                self.line_verts_scratch.push(LineVertex {
+                                    position: vp.to_array(),
+                                    color: [0.62, 0.86, 1.0, 0.62],
+                                });
+                            }
+                            prev_v = Some(vp);
+                        }
+                        // Live animated B-type orbiting S-star beacon along its Keplerian ellipse!
+                        let phase_ea = (scene.elapsed_time_s as f64 * 0.28 / sstar.period_yr.max(4.0)
+                            + (si as f64) * 1.7)
+                            .rem_euclid(std::f64::consts::TAU);
+                        let sx_orb = a_m * (phase_ea.cos() - e);
+                        let sy_orb = a_m * (1.0 - e * e).sqrt() * phase_ea.sin();
+                        let s_rel = DVec3::new(
+                            sx_orb * om.cos() - sy_orb * inc.cos() * om.sin(),
+                            sx_orb * om.sin() + sy_orb * inc.cos() * om.cos(),
+                            sy_orb * inc.sin(),
+                        );
+                        let star_world_rel = rel_m + s_rel;
+                        let vp_star = to_virtual_camera_relative(star_world_rel).0;
+                        if self.mission_markers_scratch.len() < MAX_GPU_MISSIONS {
+                            let srgb = blackbody_rgb_from_teff(sstar.teff_k);
+                            self.mission_markers_scratch.push(MarkerInstance {
+                                pos_size: [vp_star.x, vp_star.y, vp_star.z, 8.5],
+                                color_kind: [srgb[0], srgb[1], srgb[2], 0.0],
+                                heading_alpha: [0.0, 0.0, 1.0, 0.98],
+                            });
+                            mission_marker_draw_count = self.mission_markers_scratch.len() as u32;
+                            queue.write_buffer(
+                                &self.mission_marker_vb,
+                                0,
+                                bytemuck::cast_slice(&self.mission_markers_scratch),
+                            );
+                        }
+                        let star_pc = bh_pc + s_rel / PARSEC_METERS;
+                        if let Some((sx, sy, _)) = scene.camera.project_pc_to_screen(
+                            star_pc,
+                            self.width as f32,
+                            self.height as f32,
+                        ) {
+                            mission_projections.push(ScreenProjection {
+                                naif_id: -780 - (si as i32),
+                                name: format!(
+                                    "{} ({}) · P={:.1}yr · {:.0} km/s",
+                                    sstar.name, sstar.spectral_type, sstar.period_yr, sstar.pericenter_speed_km_s
+                                ),
+                                screen_x: sx,
+                                screen_y: sy,
+                                distance_m: star_world_rel.length(),
+                                apparent_radius_px: 5.0,
+                                apparent_magnitude: -2.0,
+                                accent_rgb: [148, 212, 255],
+                            });
+                        }
+                    }
+                }
+
+                if (is_focused || bh.id == "sgr-a-star")
+                    && let Some((sx, sy, _)) = scene.camera.project_pc_to_screen(
+                        bh_pc,
+                        self.width as f32,
+                        self.height as f32,
+                    )
+                {
+                    let d_txt = if dist_pc > 1_000_000.0 {
+                        format!("{:.1} Mly", dist_pc * LY_PER_PARSEC / 1_000_000.0)
+                    } else if dist_pc > 0.01 {
+                        format!("{:.0} ly", dist_pc * LY_PER_PARSEC)
+                    } else {
+                        format!("{:.1} AU", dist_m / AU_METERS)
+                    };
+                    mission_projections.push(ScreenProjection {
+                        naif_id: -700 - (idx as i32),
+                        name: format!("{} · {} · {}", bh.short_name, bh.category, d_txt),
+                        screen_x: sx,
+                        screen_y: sy,
+                        distance_m: dist_m,
+                        apparent_radius_px: if is_focused && dist_pc < 1.0 { 16.0 } else { 6.5 },
+                        apparent_magnitude: -5.0,
+                        accent_rgb: [255, 196, 92],
+                    });
+                }
+            }
+            if !self.bh_scratch.is_empty() {
+                queue.write_buffer(&self.bh_vb, 0, bytemuck::cast_slice(&self.bh_scratch));
+            }
+        }
+
+        // Pack all 11 3D PBR craft class buckets contiguously into one GPU instance buffer!
         self.craft_packed_scratch.clear();
-        for cls in 0..6 {
+        for cls in 0..CraftClass::COUNT {
             let start = self.craft_packed_scratch.len() as u32;
             let remaining = MAX_GPU_3D_CRAFT.saturating_sub(self.craft_packed_scratch.len());
             let take_n = self.craft_buckets_scratch[cls].len().min(remaining);
@@ -2576,6 +3113,7 @@ impl BrahmandRenderer {
         } // end if !in_interstellar
 
         draw_order.sort_by(|a, b| b.1.total_cmp(&a.1));
+        projections.extend(mission_projections);
 
         let mut draw_calls = 0usize;
         let mut stars_drawn = 0usize;
@@ -2626,7 +3164,25 @@ impl BrahmandRenderer {
                 draw_calls += 1;
             }
 
-            // 2. Real DE440 orbital polylines, glowing wakes/contrails & 3D velocity direction arrows
+            // 1c. Build 209 (#7): Volumetric 3D Star-Forming Nebulae & Dark Molecular Dust Clouds!
+            if !self.nebula_scratch.is_empty() {
+                pass.set_pipeline(&self.nebula_pipeline);
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.nebula_vb.slice(..));
+                pass.draw(0..6, 0..(self.nebula_scratch.len() as u32));
+                draw_calls += 1;
+            }
+
+            // 1d. Build 209 (#9): Real Identified Black Holes (Relativistic Accretion Disk, Photon Ring & Jets!)
+            if !self.bh_scratch.is_empty() {
+                pass.set_pipeline(&self.bh_pipeline);
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.bh_vb.slice(..));
+                pass.draw(0..6, 0..(self.bh_scratch.len() as u32));
+                draw_calls += 1;
+            }
+
+            // 2. Real DE440 orbital polylines, mission paths, glowing wakes/contrails & 3D velocity arrows
             if !self.line_verts_scratch.is_empty() {
                 pass.set_pipeline(&self.line_pipeline);
                 pass.set_bind_group(0, &self.frame_bind_group, &[]);
@@ -2752,8 +3308,8 @@ impl BrahmandRenderer {
                 }
             }
 
-            // 5b. Distant Background Satellite Glints & Far Aircraft Chevrons (Reverse-Z horizon occluded!)
-            if sat_draw_count > 0 || flight_draw_count > 0 {
+            // 5b. Distant Background Satellite Glints, Deep-Space Mission Markers & Far Aircraft Chevrons
+            if sat_draw_count > 0 || flight_draw_count > 0 || mission_marker_draw_count > 0 {
                 pass.set_pipeline(&self.marker_pipeline);
                 pass.set_bind_group(0, &self.frame_bind_group, &[]);
                 if sat_draw_count > 0 {
@@ -2764,6 +3320,11 @@ impl BrahmandRenderer {
                 if flight_draw_count > 0 {
                     pass.set_vertex_buffer(0, self.flight_vb.slice(..));
                     pass.draw(0..6, 0..flight_draw_count);
+                    draw_calls += 1;
+                }
+                if mission_marker_draw_count > 0 {
+                    pass.set_vertex_buffer(0, self.mission_marker_vb.slice(..));
+                    pass.draw(0..6, 0..mission_marker_draw_count);
                     draw_calls += 1;
                 }
             }
@@ -2865,6 +3426,49 @@ impl BrahmandRenderer {
             }
         }
 
+        // Build 209 (#5, #7, #9, #10): Populate volumetric Milky Way nebulae for cosmic pass!
+        // Note: Relativistic black hole accretion disk billboards (`bh_pipeline`) render strictly
+        // at true close-up inspection scale (never as unphysical kpc/Mpc-wide cartoon circles!).
+        // In Galaxy & Extragalactic views, Sgr A* shines naturally via the golden Nuclear Star
+        // Cluster core and extragalactic SMBH hosts shine via crisp labeled galactic nodes!
+        self.nebula_scratch.clear();
+        self.bh_scratch.clear();
+        if let CosmicSceneMode::MilkyWayGalaxy { cam_pos_kpc } = scene.cosmic_mode
+            && scene.show_nebulae
+        {
+            for (idx, neb) in scene.nebulae.iter().take(MAX_GPU_NEBULAE).enumerate() {
+                let p = neb.pos_icrs_kpc();
+                let rel = Vec3::new(
+                    (p[0] as f32 - cam_pos_kpc[0]) * 1_000.0,
+                    (p[1] as f32 - cam_pos_kpc[1]) * 1_000.0,
+                    (p[2] as f32 - cam_pos_kpc[2]) * 1_000.0,
+                );
+                let ext = ((neb.radius_pc as f32) * 14.0).clamp(180.0, 1_450.0);
+                self.nebula_scratch.push(NebulaInstance {
+                    pos_extent: [rel.x, rel.y, rel.z, ext],
+                    primary_kind: [
+                        neb.primary_rgb[0],
+                        neb.primary_rgb[1],
+                        neb.primary_rgb[2],
+                        neb.kind.shader_kind_f32(),
+                    ],
+                    secondary_seed: [
+                        neb.secondary_rgb[0],
+                        neb.secondary_rgb[1],
+                        neb.secondary_rgb[2],
+                        (idx as f32 + 1.0) * 1.37,
+                    ],
+                });
+            }
+            if !self.nebula_scratch.is_empty() {
+                queue.write_buffer(
+                    &self.nebula_vb,
+                    0,
+                    bytemuck::cast_slice(&self.nebula_scratch),
+                );
+            }
+        }
+
         let mut cosmic_points_drawn = 0usize;
         let mut draw_calls = 0usize;
         {
@@ -2899,6 +3503,12 @@ impl BrahmandRenderer {
 
             match scene.cosmic_mode {
                 CosmicSceneMode::MilkyWayGalaxy { cam_pos_kpc } => {
+                    // Pass 9A: Crisp 3D Physically Structured Barred-Spiral Milky Way Disk & Blazing Galactic Center!
+                    pass.set_pipeline(&self.mw_disk_pipeline);
+                    pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                    pass.draw(0..6, 0..5);
+                    draw_calls += 1;
+
                     let count = self.galaxy_count.min(max_points);
                     if count > 0
                         && let Some(vb) = &self.galaxy_vb
@@ -2910,20 +3520,36 @@ impl BrahmandRenderer {
                         cosmic_points_drawn = count as usize;
                         draw_calls += 1;
                     }
+                    if !self.nebula_scratch.is_empty() {
+                        pass.set_pipeline(&self.nebula_pipeline);
+                        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                        pass.set_vertex_buffer(0, self.nebula_vb.slice(..));
+                        pass.draw(0..6, 0..(self.nebula_scratch.len() as u32));
+                        draw_calls += 1;
+                    }
+                    if !self.bh_scratch.is_empty() {
+                        pass.set_pipeline(&self.bh_pipeline);
+                        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                        pass.set_vertex_buffer(0, self.bh_vb.slice(..));
+                        pass.draw(0..6, 0..(self.bh_scratch.len() as u32));
+                        draw_calls += 1;
+                    }
                     let sgr_a = galactic_vec_to_icrs([SUN_GALACTOCENTRIC_R0_KPC, 0.0, -SUN_GALACTIC_Z0_KPC]);
                     let perseus = galactic_vec_to_icrs([-2.2, 5.2, 0.0]);
                     let scutum = galactic_vec_to_icrs([5.0, -3.5, 0.0]);
+                    let sag_car = galactic_vec_to_icrs([2.8, 4.4, 0.0]);
                     let apex_pt = [
                         cm.galactic_orbit_dir_icrs[0] * 4.4,
                         cm.galactic_orbit_dir_icrs[1] * 4.4,
                         cm.galactic_orbit_dir_icrs[2] * 4.4,
                     ];
                     let landmarks: &[(&str, [f64; 3], [u8; 3])] = &[
-                        ("Sgr A* Galactic Center (SMBH 4.3e6 Msun)", sgr_a, [255, 224, 150]),
-                        ("Solar System (R0=8.18 kpc · 828k km/h)", [0.0, 0.0, 0.0], [127, 217, 107]),
-                        ("Solar Galactic Apex -> Cygnus (828,000 km/h · 514,495 mph)", apex_pt, [96, 185, 255]),
-                        ("Perseus Spiral Arm (BeSSeL VLBI)", perseus, [140, 200, 255]),
-                        ("Scutum-Centaurus Arm", scutum, [155, 195, 255]),
+                        ("Sagittarius A* · Milky Way Galactic Center · 4.30M Msun · 26,673 ly", sgr_a, [255, 220, 128]),
+                        ("Solar System · Orion Spur · 8.18 kpc · 828,000 km/h", [0.0, 0.0, 0.0], [127, 217, 107]),
+                        ("Perseus Spiral Arm · Outer Major Arm", perseus, [140, 200, 255]),
+                        ("Scutum-Centaurus Arm · Inner Major Arm", scutum, [155, 195, 255]),
+                        ("Sagittarius-Carina Arm · Star-Forming Arm", sag_car, [245, 150, 210]),
+                        ("Solar Apex -> Cygnus · 828,000 km/h (514,495 mph)", apex_pt, [96, 185, 255]),
                     ];
                     for (idx, &(lbl, pt, rgb)) in landmarks.iter().enumerate() {
                         if let Some((sx, sy, dkpc)) = project_cosmic(pt, cam_pos_kpc, 1_000.0) {
@@ -2933,10 +3559,47 @@ impl BrahmandRenderer {
                                 screen_x: sx,
                                 screen_y: sy,
                                 distance_m: dkpc * 3.085_677_58e19,
-                                apparent_radius_px: 3.0,
+                                apparent_radius_px: 4.0,
                                 apparent_magnitude: -2.0,
                                 accent_rgb: rgb,
                             });
+                        }
+                    }
+                    // Also label iconic Milky Way nebulae & local black holes cleanly in Galaxy view!
+                    if scene.show_nebulae {
+                        for (idx, neb) in scene.nebulae.iter().enumerate() {
+                            if matches!(neb.id.as_str(), "orion-m42" | "eagle-m16" | "carina-ngc3372" | "tarantula-ngc2070")
+                                && let Some((sx, sy, dkpc)) = project_cosmic(neb.pos_icrs_kpc(), cam_pos_kpc, 1_000.0)
+                            {
+                                projections.push(ScreenProjection {
+                                    naif_id: -600 - idx as i32,
+                                    name: format!("{} · {:.0} ly", neb.name, neb.distance_ly()),
+                                    screen_x: sx,
+                                    screen_y: sy,
+                                    distance_m: dkpc * 3.085_677_58e19,
+                                    apparent_radius_px: 4.0,
+                                    apparent_magnitude: -1.0,
+                                    accent_rgb: [255, 130, 175],
+                                });
+                            }
+                        }
+                    }
+                    if scene.show_black_holes {
+                        for (idx, bh) in scene.black_holes.iter().enumerate() {
+                            if matches!(bh.id.as_str(), "cygnus-x1" | "gaia-bh1" | "gaia-bh3")
+                                && let Some((sx, sy, dkpc)) = project_cosmic(bh.pos_icrs_kpc(), cam_pos_kpc, 1_000.0)
+                            {
+                                projections.push(ScreenProjection {
+                                    naif_id: -700 - idx as i32,
+                                    name: format!("{} · Black Hole · {:.0} ly", bh.short_name, bh.distance_ly()),
+                                    screen_x: sx,
+                                    screen_y: sy,
+                                    distance_m: dkpc * 3.085_677_58e19,
+                                    apparent_radius_px: 4.0,
+                                    apparent_magnitude: -1.5,
+                                    accent_rgb: [255, 188, 92],
+                                });
+                            }
                         }
                     }
                 }
@@ -2952,40 +3615,26 @@ impl BrahmandRenderer {
                         cosmic_points_drawn = count as usize;
                         draw_calls += 1;
                     }
+                    if !self.bh_scratch.is_empty() {
+                        pass.set_pipeline(&self.bh_pipeline);
+                        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                        pass.set_vertex_buffer(0, self.bh_vb.slice(..));
+                        pass.draw(0..6, 0..(self.bh_scratch.len() as u32));
+                        draw_calls += 1;
+                    }
                     if let Some((sx, sy, dmpc)) = project_cosmic([0.0, 0.0, 0.0], cam_pos_mpc, 150.0) {
                         projections.push(ScreenProjection {
                             naif_id: -200,
-                            name: format!("Local Group (Milky Way · M31 · {dmpc:.0} Mpc)"),
+                            name: format!("Milky Way · Local Group · {:.1} Mly", dmpc * LY_PER_PARSEC),
                             screen_x: sx,
                             screen_y: sy,
                             distance_m: dmpc * 3.085_677_58e22,
-                            apparent_radius_px: 3.5,
-                            apparent_magnitude: -2.0,
+                            apparent_radius_px: 4.5,
+                            apparent_magnitude: -3.0,
                             accent_rgb: [127, 217, 107],
                         });
                     }
-                    // Label CMB Dipole bulk-flow vector tip (`2,160,000 km/h · 1,342,162 mph`)!
-                    let cmb_tip = [
-                        cm.cmb_dipole_dir_icrs[0] * 56.0,
-                        cm.cmb_dipole_dir_icrs[1] * 56.0,
-                        cm.cmb_dipole_dir_icrs[2] * 56.0,
-                    ];
-                    if let Some((sx, sy, _)) = project_cosmic(cmb_tip, cam_pos_mpc, 150.0) {
-                        projections.push(ScreenProjection {
-                            naif_id: -250,
-                            name: "CMB Dipole Flow: 2,160,000 km/h · 1,342,162 mph -> Shapley".into(),
-                            screen_x: sx,
-                            screen_y: sy,
-                            distance_m: 56.0 * 3.085_677_58e22,
-                            apparent_radius_px: 3.0,
-                            apparent_magnitude: -2.0,
-                            accent_rgb: [251, 191, 36],
-                        });
-                    }
                     for (idx, lm) in EXTRAGALACTIC_LANDMARKS.iter().enumerate() {
-                        if lm.distance_mpc < 2.5 {
-                            continue;
-                        }
                         let ra = lm.ra_deg.to_radians();
                         let dec = lm.dec_deg.to_radians();
                         let (sd, cd) = dec.sin_cos();
@@ -2998,14 +3647,65 @@ impl BrahmandRenderer {
                         if let Some((sx, sy, _)) = project_cosmic(pt, cam_pos_mpc, 150.0) {
                             projections.push(ScreenProjection {
                                 naif_id: -201 - idx as i32,
-                                name: format!("{} · {:.1} Mpc · z={:.4}", lm.name, lm.distance_mpc, lm.redshift_z),
+                                name: format!(
+                                    "{} · {:.1} Mly (z={:.4})",
+                                    lm.name,
+                                    lm.distance_mpc * LY_PER_PARSEC,
+                                    lm.redshift_z
+                                ),
                                 screen_x: sx,
                                 screen_y: sy,
                                 distance_m: lm.distance_mpc * 3.085_677_58e22,
-                                apparent_radius_px: 3.0,
-                                apparent_magnitude: -1.0,
+                                apparent_radius_px: 3.5,
+                                apparent_magnitude: -1.5,
                                 accent_rgb: [120, 216, 255],
                             });
+                        }
+                    }
+                    // Label major extragalactic black holes (`M87*`, `Centaurus A*`, `TON 618`) cleanly!
+                    if scene.show_black_holes {
+                        for (idx, bh) in scene.black_holes.iter().enumerate() {
+                            if matches!(bh.id.as_str(), "m87-star" | "centaurus-a-star" | "ton-618" | "holmberg-15a-star")
+                                && let Some((sx, sy, _)) = project_cosmic(bh.pos_icrs_mpc(), cam_pos_mpc, 150.0)
+                            {
+                                projections.push(ScreenProjection {
+                                    naif_id: -700 - idx as i32,
+                                    name: format!("{} · SMBH · {:.0} Mly", bh.short_name, bh.distance_ly() / 1_000_000.0),
+                                    screen_x: sx,
+                                    screen_y: sy,
+                                    distance_m: bh.dist_pc * PARSEC_METERS,
+                                    apparent_radius_px: 4.5,
+                                    apparent_magnitude: -2.0,
+                                    accent_rgb: [255, 192, 96],
+                                });
+                            }
+                        }
+                    }
+                    // Surface additional nearest named OpenNGC / Cosmicflows galaxies when zoomed into filaments!
+                    if let Some(named_cat) = scene.named_extragalactic {
+                        let mut added = 0usize;
+                        for (gi, rec) in named_cat.records.iter().enumerate().skip(1) {
+                            if !rec.is_landmark && rec.group_members < 15 {
+                                continue;
+                            }
+                            if let Some((sx, sy, dmpc)) = project_cosmic(rec.pos_icrs_mpc, cam_pos_mpc, 150.0)
+                                && dmpc < 120.0
+                            {
+                                projections.push(ScreenProjection {
+                                    naif_id: -2000 - (gi as i32),
+                                    name: format!("{} · {:.1} Mly", rec.display_name, rec.distance_mly()),
+                                    screen_x: sx,
+                                    screen_y: sy,
+                                    distance_m: rec.distance_mpc * 3.085_677_58e22,
+                                    apparent_radius_px: 3.0,
+                                    apparent_magnitude: 0.0,
+                                    accent_rgb: [176, 214, 245],
+                                });
+                                added += 1;
+                                if added >= 28 {
+                                    break;
+                                }
+                            }
                         }
                     }
                 }

@@ -7,6 +7,7 @@
 //! NASA PDS Cassini ring optical-depth profile, and NASA/USGS planetary DEM/albedo asset.
 
 pub mod catalogs;
+pub mod cosmic_catalogs;
 pub mod deep_universe;
 pub mod feeds;
 pub mod manifest;
@@ -22,6 +23,15 @@ pub use catalogs::{
     blackbody_rgb_from_bp_rp, gaia_star_icrs_position_m, load_gaia_dr3_csv, load_jpl_sbdb_json,
     parse_cassini_ring_profile_line, parse_gaia_csv_line, parse_jpl_sbdb_json, parse_mpcorb_line,
     sbdb_asteroid_heliocentric_icrs_au, verify_deep_catalogs_manifest,
+};
+pub use cosmic_catalogs::{
+    BlackHoleCatalog, BlackHoleRecord, Build209CatalogManifest, Build209CatalogVerification,
+    DeepSpaceMissionCatalog, DeepSpaceMissionRecord, LiveDeepSpaceMissionState, MissionMeshKind,
+    MissionOrbitFrame, NamedExtragalacticCatalog, NamedExtragalacticRecord, NebulaCatalog,
+    NebulaKind, NebulaRecord, SgrAStarOrbit, load_jpl_deep_space_missions_json,
+    load_real_black_holes_json, load_real_nebulae_dust_json, pc_to_m,
+    propagate_deep_space_mission_ssb, sample_deep_space_mission_orbit_ssb,
+    universal_kepler_propagate, verify_build209_catalogs_manifest,
 };
 pub use deep_universe::{
     ConfirmedExoplanet, DeepSkyKind, EarthPlace, ExoplanetFilterPreset, ExoplanetHostSystem,

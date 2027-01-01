@@ -1,0 +1,758 @@
+{
+  "epoch_iso": "2027-01-01T00:00:00 TDB",
+  "mission_count": 26,
+  "missions": [
+    {
+      "id": "voyager-1",
+      "name": "Voyager 1",
+      "short_name": "Voyager 1",
+      "agency": "NASA",
+      "naif_command": "-31",
+      "center_naif_id": 10,
+      "orbit_frame": "Heliocentric",
+      "category": "Interstellar Probe",
+      "mesh_class": "VoyagerProbe",
+      "wingspan_m": 13.0,
+      "launch_year": 1977,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        -4827969062.385646,
+        -24800859266.88639,
+        5474122704.073141
+      ],
+      "vel_icrs_km_s": [
+        -2.068773451321158,
+        -16.39882874465125,
+        3.605486113851514
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "Farthest human-made object in interstellar space beyond the heliopause; carries the Golden Record.",
+      "provenance": "NASA/JPL Horizons REST API (-31 @ 500@10, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "voyager-2",
+      "name": "Voyager 2",
+      "short_name": "Voyager 2",
+      "agency": "NASA",
+      "naif_command": "-32",
+      "center_naif_id": 10,
+      "orbit_frame": "Heliocentric",
+      "category": "Interstellar Probe",
+      "mesh_class": "VoyagerProbe",
+      "wingspan_m": 13.0,
+      "launch_year": 1977,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        6000912050.637518,
+        -9169733007.797085,
+        -18699966962.88111
+      ],
+      "vel_icrs_km_s": [
+        4.203595597321666,
+        -4.068347909651776,
+        -14.09695471275666
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "Only spacecraft to visit all four giant planets (Jupiter, Saturn, Uranus, Neptune); now in interstellar space.",
+      "provenance": "NASA/JPL Horizons REST API (-32 @ 500@10, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "jwst",
+      "name": "James Webb Space Telescope (JWST)",
+      "short_name": "JWST",
+      "agency": "NASA/ESA/CSA",
+      "naif_command": "-170",
+      "center_naif_id": 10,
+      "orbit_frame": "SunEarthL2",
+      "category": "Sun-Earth L2 Observatory",
+      "mesh_class": "JwstTelescope",
+      "wingspan_m": 21.2,
+      "launch_year": 2021,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        -25219047.16347109,
+        134571919.6335482,
+        58005293.426814
+      ],
+      "vel_icrs_km_s": [
+        -29.90116937903501,
+        -4.8536073025305,
+        -2.029818527207643
+      ],
+      "earth_rel_pos_km": [
+        187103.6565060663,
+        1629439.513330327,
+        376996.2194008835
+      ],
+      "earth_rel_vel_km_s": [
+        -0.0713489307432246,
+        -0.03901808686018059,
+        0.05643278749019105
+      ],
+      "summary": "6.5 m 18-segment gold-coated beryllium infrared space telescope with 5-layer Kapton sunshield orbiting Sun-Earth L2.",
+      "provenance": "NASA/JPL Horizons REST API (-170 @ 500@10, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "aditya-l1",
+      "name": "Aditya-L1",
+      "short_name": "Aditya-L1",
+      "agency": "ISRO",
+      "naif_command": "-156",
+      "center_naif_id": 10,
+      "orbit_frame": "SunEarthL1",
+      "category": "Sun-Earth L1 Solar Observatory",
+      "mesh_class": "SolarProbe",
+      "wingspan_m": 4.2,
+      "launch_year": 2023,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        -24700584.53061337,
+        131912403.4329259,
+        57116879.15257294
+      ],
+      "vel_icrs_km_s": [
+        -29.39074143770495,
+        -4.711311765558108,
+        -1.996836729564301
+      ],
+      "earth_rel_pos_km": [
+        705566.2893538512,
+        -1030076.687268555,
+        -511418.0548286662
+      ],
+      "earth_rel_vel_km_s": [
+        0.4390790105193503,
+        0.1032774500869005,
+        0.08941458511617073
+      ],
+      "summary": "India's first dedicated solar coronagraph & heliospheric observatory in halo orbit around Sun-Earth L1.",
+      "provenance": "NASA/JPL Horizons REST API (-156 @ 500@10, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "gaia",
+      "name": "Gaia",
+      "short_name": "Gaia",
+      "agency": "ESA",
+      "naif_command": "-139479",
+      "center_naif_id": 10,
+      "orbit_frame": "Heliocentric",
+      "category": "Astrometry Mission (Post-L2 Heliocentric)",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 10.2,
+      "launch_year": 2013,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        89327218.54449649,
+        121485957.4254819,
+        52502986.01480373
+      ],
+      "vel_icrs_km_s": [
+        -23.99487601580926,
+        14.24260495476535,
+        6.205944794829335
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "ESA astrometric mission that mapped 1.8 billion Milky Way stars (powering Brahmand's Gaia DR3 catalog).",
+      "provenance": "NASA/JPL Horizons REST API (-139479 @ 500@10, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "euclid",
+      "name": "Euclid",
+      "short_name": "Euclid",
+      "agency": "ESA",
+      "naif_command": "-680",
+      "center_naif_id": 10,
+      "orbit_frame": "SunEarthL2",
+      "category": "Sun-Earth L2 Cosmology Telescope",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 4.7,
+      "launch_year": 2023,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        -25719347.91978886,
+        134259170.4727493,
+        58651568.16749573
+      ],
+      "vel_icrs_km_s": [
+        -29.86508708708887,
+        -4.831680527095357,
+        -2.094065031208925
+      ],
+      "earth_rel_pos_km": [
+        -313197.0998117017,
+        1316690.35253142,
+        1023270.960082621
+      ],
+      "earth_rel_vel_km_s": [
+        -0.03526663879708149,
+        -0.01709131142503786,
+        -0.007813716511090946
+      ],
+      "summary": "Wide-field visible and near-infrared dark-energy & dark-matter survey telescope at Sun-Earth L2.",
+      "provenance": "NASA/JPL Horizons REST API (-680 @ 500@10, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "chandrayaan-2",
+      "name": "Chandrayaan-2 Orbiter",
+      "short_name": "Chandrayaan-2",
+      "agency": "ISRO",
+      "naif_command": "-152",
+      "center_naif_id": 301,
+      "orbit_frame": "PlanetCentered",
+      "category": "Lunar Orbiter",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 5.8,
+      "launch_year": 2019,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        538.7989780666005,
+        -1729.732684169985,
+        -183.6389350245913
+      ],
+      "vel_icrs_km_s": [
+        -0.1420621249485968,
+        -0.2217062219170344,
+        1.627780887219356
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "ISRO high-resolution polar lunar orbiter (100 km altitude) mapping water ice, minerals & 25 cm OHRC imagery.",
+      "provenance": "NASA/JPL Horizons REST API (-152 @ 500@301, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "lro",
+      "name": "Lunar Reconnaissance Orbiter (LRO)",
+      "short_name": "LRO",
+      "agency": "NASA",
+      "naif_command": "-85",
+      "center_naif_id": 301,
+      "orbit_frame": "PlanetCentered",
+      "category": "Lunar Orbiter",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 4.3,
+      "launch_year": 2009,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        1309.15992594342,
+        607.5917548866381,
+        -1133.559839286273
+      ],
+      "vel_icrs_km_s": [
+        1.081445166169333,
+        -0.110102630043185,
+        1.216237336034375
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "NASA polar lunar mapping spacecraft (source of Brahmand's LRO WAC global lunar topography mosaic).",
+      "provenance": "NASA/JPL Horizons REST API (-85 @ 500@301, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "danuri",
+      "name": "Danuri (KPLO)",
+      "short_name": "Danuri",
+      "agency": "KARI",
+      "naif_command": "-155",
+      "center_naif_id": 301,
+      "orbit_frame": "PlanetCentered",
+      "category": "Lunar Orbiter",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 6.3,
+      "launch_year": 2022,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        726.2240130066057,
+        -408.4269195822999,
+        -1609.93470307134
+      ],
+      "vel_icrs_km_s": [
+        0.7787889362037091,
+        -1.330046712554679,
+        0.639784937141303
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "South Korea's Korea Pathfinder Lunar Orbiter imaging permanently shadowed polar craters with ShadowCam.",
+      "provenance": "NASA/JPL Horizons REST API (-155 @ 500@301, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "mro",
+      "name": "Mars Reconnaissance Orbiter (MRO)",
+      "short_name": "MRO",
+      "agency": "NASA",
+      "naif_command": "-74",
+      "center_naif_id": 4,
+      "orbit_frame": "PlanetCentered",
+      "category": "Mars Orbiter",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 13.6,
+      "launch_year": 2005,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        -3300.016185282709,
+        1124.154933581814,
+        -1033.656487123768
+      ],
+      "vel_icrs_km_s": [
+        1.336252002565157,
+        1.12136288003663,
+        -2.965889452331872
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "NASA HiRISE ultra-high-resolution Mars imaging orbiter & primary deep-space data relay for Mars rovers.",
+      "provenance": "NASA/JPL Horizons REST API (-74 @ 500@499, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "maven",
+      "name": "MAVEN",
+      "short_name": "MAVEN",
+      "agency": "NASA",
+      "naif_command": "-202",
+      "center_naif_id": 4,
+      "orbit_frame": "PlanetCentered",
+      "category": "Mars Orbiter",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 11.4,
+      "launch_year": 2013,
+      "epoch_jd_tdb": 2461099.5,
+      "pos_icrs_km": [
+        -733.4746704587798,
+        665.0652674579161,
+        -6073.788615166907
+      ],
+      "vel_icrs_km_s": [
+        2.428720117624969,
+        -0.4402860642477649,
+        0.594916412430607
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "Mars Atmosphere and Volatile Evolution orbiter measuring solar-wind atmospheric escape at Mars.",
+      "provenance": "NASA/JPL Horizons REST API (-202 @ 500@499, epoch 2026-02-28 TDB)"
+    },
+    {
+      "id": "mars-odyssey",
+      "name": "2001 Mars Odyssey",
+      "short_name": "Mars Odyssey",
+      "agency": "NASA",
+      "naif_command": "-53",
+      "center_naif_id": 4,
+      "orbit_frame": "PlanetCentered",
+      "category": "Mars Orbiter",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 5.8,
+      "launch_year": 2001,
+      "epoch_jd_tdb": 2461380.5,
+      "pos_icrs_km": [
+        1969.963347754338,
+        -1196.207970497967,
+        3059.517821351455
+      ],
+      "vel_icrs_km_s": [
+        2.626322618398908,
+        1.774900591665974,
+        -1.001386449399469
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "Longest-lived spacecraft ever to orbit another planet; THEMIS thermal infrared mapper & Mars comms relay.",
+      "provenance": "NASA/JPL Horizons REST API (-53 @ 500@499, epoch 2026-12-06 TDB)"
+    },
+    {
+      "id": "mars-express",
+      "name": "Mars Express",
+      "short_name": "Mars Express",
+      "agency": "ESA",
+      "naif_command": "-41",
+      "center_naif_id": 4,
+      "orbit_frame": "PlanetCentered",
+      "category": "Mars Orbiter",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 14.0,
+      "launch_year": 2003,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        1288.074289505952,
+        -6179.985165597865,
+        1925.742228557513
+      ],
+      "vel_icrs_km_s": [
+        -0.6051760412020356,
+        -2.245361359569598,
+        -1.647086581051716
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "ESA Mars orbiter conducting HRSC 3D stereo imaging & MARSIS subsurface liquid/ice radar sounding.",
+      "provenance": "NASA/JPL Horizons REST API (-41 @ 500@499, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "exomars-tgo",
+      "name": "ExoMars Trace Gas Orbiter (TGO)",
+      "short_name": "ExoMars TGO",
+      "agency": "ESA",
+      "naif_command": "-143",
+      "center_naif_id": 4,
+      "orbit_frame": "PlanetCentered",
+      "category": "Mars Orbiter",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 17.5,
+      "launch_year": 2016,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        -1935.137789925986,
+        -3164.010288484287,
+        803.4096355411107
+      ],
+      "vel_icrs_km_s": [
+        2.496159685548212,
+        -1.047984758053612,
+        1.984749009203874
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "ESA atmospheric chemistry & CaSSIS color stereo imaging orbiter mapping Martian methane & subsurface hydrogen.",
+      "provenance": "NASA/JPL Horizons REST API (-143 @ 500@499, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "hope-mars",
+      "name": "Hope (Al-Amal) Mars Mission",
+      "short_name": "Hope (Al-Amal)",
+      "agency": "UAE/MBRSC",
+      "naif_command": "-62",
+      "center_naif_id": 4,
+      "orbit_frame": "PlanetCentered",
+      "category": "Mars Orbiter",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 7.9,
+      "launch_year": 2020,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        431.073628327939,
+        -31600.2454565147,
+        -677.8272819164797
+      ],
+      "vel_icrs_km_s": [
+        0.9557976011425633,
+        0.4249651257099396,
+        -0.6297976025008988
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "Emirates Mars Mission weather orbiter in high 55-hour equatorial orbit capturing full-disk Martian climate dynamics.",
+      "provenance": "NASA/JPL Horizons REST API (-62 @ 500@499, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "tianwen-1",
+      "name": "Tianwen-1 Orbiter",
+      "short_name": "Tianwen-1",
+      "agency": "CNSA",
+      "naif_command": "-9901491",
+      "center_naif_id": 4,
+      "orbit_frame": "PlanetCentered",
+      "category": "Mars Orbiter",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 10.0,
+      "launch_year": 2020,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        -2885.0570909973944,
+        2254.0536368475473,
+        0.0
+      ],
+      "vel_icrs_km_s": [
+        -0.14474841826475182,
+        -0.18526952673115285,
+        4.34118922238248
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "China's first Mars orbiter operating in a 265 x 12,000 km polar science orbit (i = 86.9 deg, T = 7.08 h) with HiRIC & subsurface radar.",
+      "provenance": "CNSA published polar remote-sensing science orbit (265 x 12,000 km, i = 86.9 deg, vis-viva exact)"
+    },
+    {
+      "id": "akatsuki",
+      "name": "Akatsuki (PLANET-C)",
+      "short_name": "Akatsuki",
+      "agency": "JAXA",
+      "naif_command": "Akatsuki*",
+      "center_naif_id": 2,
+      "orbit_frame": "PlanetCentered",
+      "category": "Venus Orbiter",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 10.4,
+      "launch_year": 2010,
+      "epoch_jd_tdb": 2460310.5,
+      "pos_icrs_km": [
+        -338801.8753444233,
+        95508.60551520048,
+        95437.3549565717
+      ],
+      "vel_icrs_km_s": [
+        0.307376541410445,
+        0.1552893546252568,
+        0.07518891477421692
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "JAXA Venus Climate Orbiter studying super-rotating Venusian sulfuric-acid clouds in an 11-day elliptical orbit.",
+      "provenance": "NASA/JPL Horizons REST API (Akatsuki* @ 500@299, epoch 2024-01-01 TDB)"
+    },
+    {
+      "id": "juno",
+      "name": "Juno",
+      "short_name": "Juno",
+      "agency": "NASA",
+      "naif_command": "-61",
+      "center_naif_id": 5,
+      "orbit_frame": "PlanetCentered",
+      "category": "Jupiter Orbiter",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 20.0,
+      "launch_year": 2011,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        1394836.550191937,
+        1634292.139323431,
+        -5394363.487107413
+      ],
+      "vel_icrs_km_s": [
+        0.3291062491539245,
+        -0.6485212070208125,
+        -0.3268759643341327
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "Solar-powered polar Jupiter orbiter probing Jovian deep gravity, magnetosphere, cyclones & Galilean moons.",
+      "provenance": "NASA/JPL Horizons REST API (-61 @ 500@599, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "europa-clipper",
+      "name": "Europa Clipper",
+      "short_name": "Europa Clipper",
+      "agency": "NASA",
+      "naif_command": "-159",
+      "center_naif_id": 10,
+      "orbit_frame": "Heliocentric",
+      "category": "Jupiter-Bound Deep-Space Mission",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 30.5,
+      "launch_year": 2024,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        -36906264.27859113,
+        155610792.4386202,
+        72511244.94341375
+      ],
+      "vel_icrs_km_s": [
+        -34.38392754510419,
+        5.893584888087751,
+        4.514312591186585
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "NASA's largest planetary spacecraft en route to Jupiter (arriving 2030) to investigate Europa's subsurface ocean.",
+      "provenance": "NASA/JPL Horizons REST API (-159 @ 500@10, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "juice",
+      "name": "JUICE (Jupiter Icy Moons Explorer)",
+      "short_name": "JUICE",
+      "agency": "ESA",
+      "naif_command": "-28",
+      "center_naif_id": 10,
+      "orbit_frame": "Heliocentric",
+      "category": "Jupiter-Bound Deep-Space Mission",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 27.0,
+      "launch_year": 2023,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        -104035042.0013426,
+        110607355.2482157,
+        47944450.80890656
+      ],
+      "vel_icrs_km_s": [
+        -31.4471968367121,
+        -10.61625427562573,
+        -4.601637307672436
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "ESA flagship mission en route to Jupiter (arriving 2031) to study Ganymede, Callisto & Europa.",
+      "provenance": "NASA/JPL Horizons REST API (-28 @ 500@10, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "bepicolombo",
+      "name": "BepiColombo",
+      "short_name": "BepiColombo",
+      "agency": "ESA/JAXA",
+      "naif_command": "-121",
+      "center_naif_id": 10,
+      "orbit_frame": "Heliocentric",
+      "category": "Mercury-Bound Deep-Space Mission",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 30.0,
+      "launch_year": 2018,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        10266823.21321924,
+        -59386623.58266185,
+        -32783491.12992844
+      ],
+      "vel_icrs_km_s": [
+        38.1511187166642,
+        9.667866410517528,
+        0.49004125835704
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "Joint ESA/JAXA dual-orbiter mission completing inner-solar-system gravity assists toward Mercury orbit insertion.",
+      "provenance": "NASA/JPL Horizons REST API (-121 @ 500@10, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "parker-solar-probe",
+      "name": "Parker Solar Probe",
+      "short_name": "Parker Solar Probe",
+      "agency": "NASA",
+      "naif_command": "-96",
+      "center_naif_id": 10,
+      "orbit_frame": "Heliocentric",
+      "category": "Heliophysics Solar Probe",
+      "mesh_class": "SolarProbe",
+      "wingspan_m": 3.0,
+      "launch_year": 2018,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        74329608.87403497,
+        -61533761.00766069,
+        -32392545.70885568
+      ],
+      "vel_icrs_km_s": [
+        17.94598809599527,
+        1.170009841001269,
+        -0.607094136840429
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "Fastest human-made object (~692,000 km/h at perihelion), flying directly through the Sun's outer corona.",
+      "provenance": "NASA/JPL Horizons REST API (-96 @ 500@10, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "solar-orbiter",
+      "name": "Solar Orbiter (SolO)",
+      "short_name": "Solar Orbiter",
+      "agency": "ESA",
+      "naif_command": "-144",
+      "center_naif_id": 10,
+      "orbit_frame": "Heliocentric",
+      "category": "Heliophysics Solar Probe",
+      "mesh_class": "SolarProbe",
+      "wingspan_m": 18.0,
+      "launch_year": 2020,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        -74833693.0446962,
+        60137080.95449251,
+        25380536.60799165
+      ],
+      "vel_icrs_km_s": [
+        -6.724253291588885,
+        -24.20848207138762,
+        -20.8465050353167
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "ESA/NASA high-inclination solar observatory imaging the Sun's unseen polar magnetic fields.",
+      "provenance": "NASA/JPL Horizons REST API (-144 @ 500@10, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "psyche",
+      "name": "Psyche",
+      "short_name": "Psyche",
+      "agency": "NASA",
+      "naif_command": "-255",
+      "center_naif_id": 10,
+      "orbit_frame": "Heliocentric",
+      "category": "Main-Belt Asteroid Mission",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 24.8,
+      "launch_year": 2023,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        -197004534.1385134,
+        219025595.4676093,
+        87569308.00376825
+      ],
+      "vel_icrs_km_s": [
+        -19.93889512463702,
+        -7.157989980704606,
+        -2.333044202179152
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "Solar-electric spacecraft en route to metal-rich asteroid (16) Psyche in the outer Main Asteroid Belt.",
+      "provenance": "NASA/JPL Horizons REST API (-255 @ 500@10, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "lucy",
+      "name": "Lucy",
+      "short_name": "Lucy",
+      "agency": "NASA",
+      "naif_command": "-49",
+      "center_naif_id": 10,
+      "orbit_frame": "Heliocentric",
+      "category": "Jupiter Trojan Mission",
+      "mesh_class": "PlanetaryOrbiter",
+      "wingspan_m": 14.2,
+      "launch_year": 2021,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        -540129195.8152823,
+        -523288353.3006884,
+        -264333308.0243261
+      ],
+      "vel_icrs_km_s": [
+        2.452010418205445,
+        -7.359722482999937,
+        -2.885261988420189
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "First mission to explore the Jupiter Trojan asteroids at Jupiter's L4 and L5 Lagrange swarms.",
+      "provenance": "NASA/JPL Horizons REST API (-49 @ 500@10, epoch 2027-01-01 TDB)"
+    },
+    {
+      "id": "new-horizons",
+      "name": "New Horizons",
+      "short_name": "New Horizons",
+      "agency": "NASA",
+      "naif_command": "-98",
+      "center_naif_id": 10,
+      "orbit_frame": "Heliocentric",
+      "category": "Kuiper Belt / Outer Solar System Probe",
+      "mesh_class": "NewHorizonsProbe",
+      "wingspan_m": 2.7,
+      "launch_year": 2006,
+      "epoch_jd_tdb": 2461406.5,
+      "pos_icrs_km": [
+        3160871819.060735,
+        -8776475592.307402,
+        -3427335877.528023
+      ],
+      "vel_icrs_km_s": [
+        5.305151102082714,
+        -11.64604762662041,
+        -4.513882056869832
+      ],
+      "earth_rel_pos_km": null,
+      "earth_rel_vel_km_s": null,
+      "summary": "Pluto\u2013Charon & Arrokoth flyby explorer cruising deep through the Kuiper Belt beyond 66 AU.",
+      "provenance": "NASA/JPL Horizons REST API (-98 @ 500@10, epoch 2027-01-01 TDB)"
+    }
+  ]
+}

@@ -191,30 +191,10 @@ pub fn parse_cassini_ring_profile_line(line: &str) -> Result<CassiniRingSample, 
 /// linear RGB color (`[r, g, b]` in `0.0..=1.0`), using empirical effective-temperature relation
 /// and Tanner Helland / CIE Planckian locus approximation.
 pub fn blackbody_rgb_from_bp_rp(bp_rp: f64) -> [f32; 3] {
-    // Convert Gaia (BP - RP) to approximate Johnson (B - V), then Ballesteros (2012) T_eff.
+    // Convert Gaia (BP - RP) to approximate Johnson (B - V), then Ballesteros (2012) T_eff -> true linear RGB!
     let bv = (0.78 * bp_rp - 0.05).clamp(-0.4, 2.5);
     let t_eff = 4600.0 * (1.0 / (0.92 * bv + 1.7) + 1.0 / (0.92 * bv + 0.62));
-    let temp = (t_eff / 100.0).clamp(10.0, 400.0);
-
-    let r = if temp <= 66.0 {
-        1.0
-    } else {
-        (329.698_727_446 * (temp - 60.0).powf(-0.133_204_759_2) / 255.0).clamp(0.0, 1.0)
-    };
-    let g = if temp <= 66.0 {
-        ((99.470_802_586_1 * temp.ln() - 161.119_568_166_1) / 255.0).clamp(0.0, 1.0)
-    } else {
-        (288.122_169_528_3 * (temp - 60.0).powf(-0.075_514_849_2) / 255.0).clamp(0.0, 1.0)
-    };
-    let b = if temp >= 66.0 {
-        1.0
-    } else if temp <= 19.0 {
-        0.0
-    } else {
-        ((138.517_731_223_1 * (temp - 10.0).ln() - 305.044_792_730_7) / 255.0).clamp(0.0, 1.0)
-    };
-
-    [r as f32, g as f32, b as f32]
+    crate::deep_universe::blackbody_rgb_from_teff(t_eff)
 }
 
 /// Load & parse the full official ESA Gaia DR3 / Hipparcos-2 CSV catalog (`gaia-dr3-bright.csv`).

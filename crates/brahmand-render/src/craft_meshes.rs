@@ -87,6 +87,8 @@ const MAT_DARK: f32 = 3.0;
 const MAT_NAV_RED: f32 = 4.0;
 const MAT_NAV_GREEN: f32 = 5.0;
 const MAT_STROBE_ION: f32 = 6.0;
+const MAT_GOLD: f32 = 7.0;
+const MAT_KAPTON_SILVER: f32 = 8.0;
 
 struct MeshBuilder {
     verts: Vec<CraftVertex>,
@@ -396,7 +398,7 @@ impl MeshBuilder {
     }
 }
 
-/// Build the detailed multi-part lit PBR 3D mesh for any of the 6 spacecraft/aircraft classes!
+/// Build the detailed multi-part lit PBR 3D mesh for any of the 11 spacecraft/aircraft classes!
 pub fn build_craft_mesh(class: CraftClass) -> (Vec<CraftVertex>, Vec<u32>) {
     match class {
         CraftClass::SpaceStation => build_space_station_iss(),
@@ -405,6 +407,11 @@ pub fn build_craft_mesh(class: CraftClass) -> (Vec<CraftVertex>, Vec<u32>) {
         CraftClass::GeoWeather => build_geo_weather(),
         CraftClass::SpaceTelescope => build_space_telescope_hubble(),
         CraftClass::Airliner => build_commercial_airliner(),
+        CraftClass::JwstTelescope => build_jwst_telescope(),
+        CraftClass::VoyagerProbe => build_voyager_probe(),
+        CraftClass::PlanetaryOrbiter => build_planetary_orbiter(),
+        CraftClass::SolarProbe => build_solar_probe(),
+        CraftClass::NewHorizonsProbe => build_new_horizons_probe(),
     }
 }
 
@@ -663,6 +670,184 @@ fn build_commercial_airliner() -> (Vec<CraftVertex>, Vec<u32>) {
     b.finish()
 }
 
+/// 7. James Webb Space Telescope (JWST, `21.2 m` sunshield length):
+///    5-layer silver-violet diamond Kapton sunshield, iconic **18-segment gold-beryllium hexagonal
+///    primary mirror**, carbon tripod secondary-mirror boom, aft ISIM science bay & solar array!
+fn build_jwst_telescope() -> (Vec<CraftVertex>, Vec<u32>) {
+    let mut b = MeshBuilder::new();
+
+    // 1. 5-Layer Tennis-Court Diamond Kapton Sunshield (layered kite membranes along Y = -0.50..+0.50)
+    for layer in 0..5 {
+        let z = -0.09 - (layer as f32) * 0.022;
+        let shrink = 1.0 - (layer as f32) * 0.045;
+        let mat = if layer == 4 { MAT_GOLD } else { MAT_KAPTON_SILVER };
+        let hw = 0.34 * shrink;
+        let hl = 0.50 * shrink;
+        let t = 0.003;
+        let pts_top = [
+            [0.0, hl, z + t],
+            [hw, 0.05, z + t],
+            [0.0, -hl, z + t],
+            [-hw, 0.05, z + t],
+        ];
+        let pts_bot = [
+            [0.0, hl, z - t],
+            [-hw, 0.05, z - t],
+            [0.0, -hl, z - t],
+            [hw, 0.05, z - t],
+        ];
+        b.add_quad(pts_top, mat, 1.0);
+        b.add_quad(pts_bot, mat, 0.9);
+    }
+    // Sunshield spreader bars & spacecraft bus underneath (`-Z` sun-facing side)
+    b.add_box([0.0, -0.06, -0.22], [0.11, 0.14, 0.045], MAT_GOLD, 1.0);
+    b.add_box([0.0, -0.28, -0.22], [0.035, 0.14, 0.005], MAT_SOLAR, 1.0);
+
+    // 2. Iconic 18-Segment Gold-Coated Beryllium Hexagonal Primary Mirror (facing `+Y` cold deep space!)
+    let hex_r = 0.042_f32;
+    let dx = hex_r * 1.76;
+    let dy = hex_r * 1.54;
+    // Two concentric hexagonal rings around central baffle (`6 + 12 = 18` gold hex segments!)
+    let coords: [(f32, f32); 18] = [
+        // Inner ring (6)
+        (dx, 0.0), (-dx, 0.0), (0.5 * dx, dy), (-0.5 * dx, dy), (0.5 * dx, -dy), (-0.5 * dx, -dy),
+        // Outer ring (12)
+        (2.0 * dx, 0.0), (-2.0 * dx, 0.0),
+        (1.5 * dx, dy), (-1.5 * dx, dy), (1.5 * dx, -dy), (-1.5 * dx, -dy),
+        (dx, 2.0 * dy), (-dx, 2.0 * dy), (0.0, 2.0 * dy),
+        (dx, -2.0 * dy), (-dx, -2.0 * dy), (0.0, -2.0 * dy),
+    ];
+    for &(hx, hz_off) in &coords {
+        let cy = 0.02 - (hx * hx + hz_off * hz_off) * 0.25; // subtle parabolic curvature!
+        let cz = 0.17 + hz_off;
+        b.add_tapered_cylinder(
+            [hx, cy - 0.012, cz],
+            [hx, cy + 0.006, cz],
+            hex_r * 0.94,
+            hex_r * 0.92,
+            6,
+            MAT_GOLD,
+            1.0,
+            true,
+        );
+    }
+    // Central dark carbon optical baffle + aft ISIM cryo-instrument module (`-Y`)
+    b.add_tapered_cylinder([0.0, 0.01, 0.17], [0.0, 0.11, 0.17], 0.036, 0.024, 10, MAT_DARK, 1.0, true);
+    b.add_box([0.0, -0.09, 0.15], [0.11, 0.08, 0.11], MAT_DARK, 0.95);
+
+    // 3. Carbon-Composite Tripod Booms & Convex Gold Secondary Mirror (`+Y`)
+    let sec_pt = [0.0, 0.34, 0.17];
+    b.add_tapered_cylinder([0.0, 0.01, 0.33], sec_pt, 0.007, 0.006, 6, MAT_DARK, 1.0, false);
+    b.add_tapered_cylinder([-0.15, 0.02, 0.03], sec_pt, 0.007, 0.006, 6, MAT_DARK, 1.0, false);
+    b.add_tapered_cylinder([0.15, 0.02, 0.03], sec_pt, 0.007, 0.006, 6, MAT_DARK, 1.0, false);
+    b.add_tapered_cylinder([0.0, 0.335, 0.17], [0.0, 0.355, 0.17], 0.034, 0.028, 12, MAT_GOLD, 1.0, true);
+
+    b.finish()
+}
+
+/// 8. Voyager 1 & Voyager 2 Interstellar Probe (`13.0 m` magnetometer span, `3.7 m` HGA dish):
+///    Authentic 3.7 m parabolic white high-gain antenna dish with tripod subreflector, decagonal bus
+///    carrying the **Golden Record** gold disk, 3-unit cantilevered RTG boom, 13 m lattice magnetometer
+///    boom, twin 10 m PRA/PWS whip antennas, and articulated science scan platform!
+fn build_voyager_probe() -> (Vec<CraftVertex>, Vec<u32>) {
+    let mut b = MeshBuilder::new();
+
+    // 1. Iconic 3.7 m White Parabolic High-Gain Antenna Dish (facing `+Z` / Earth-pointing!)
+    b.add_tapered_cylinder([0.0, 0.0, 0.04], [0.0, 0.0, 0.10], 0.05, 0.17, 18, MAT_WHITE, 1.0, true);
+    b.add_tapered_cylinder([0.0, 0.0, 0.10], [0.0, 0.0, 0.145], 0.17, 0.24, 18, MAT_WHITE, 0.98, false);
+    // Tripod feed struts & S/X-band subreflector horn above dish
+    let feed = [0.0, 0.0, 0.24];
+    for i in 0..3 {
+        let ang = (i as f32) * std::f32::consts::TAU / 3.0;
+        b.add_tapered_cylinder([ang.cos() * 0.15, ang.sin() * 0.15, 0.10], feed, 0.005, 0.004, 6, MAT_METAL, 1.0, false);
+    }
+    b.add_tapered_cylinder([0.0, 0.0, 0.22], [0.0, 0.0, 0.26], 0.030, 0.016, 10, MAT_METAL, 1.0, true);
+
+    // 2. Decagonal Bus Underneath Dish + **THE GOLDEN RECORD** mounted proudly on the bus flank!
+    b.add_tapered_cylinder([0.0, 0.0, -0.05], [0.0, 0.0, 0.04], 0.115, 0.115, 10, MAT_DARK, 0.95, true);
+    // Golden Record gold anodized cover disk mounted on `+Y` bus face!
+    b.add_tapered_cylinder([0.0, 0.112, -0.005], [0.0, 0.125, -0.005], 0.032, 0.032, 12, MAT_GOLD, 1.0, true);
+
+    // 3. Cantilevered 3-Unit MHW-RTG Plutonium Power Boom (`-X` starboard-aft!)
+    b.add_tapered_cylinder([-0.10, -0.03, -0.02], [-0.34, -0.08, -0.06], 0.012, 0.012, 8, MAT_METAL, 0.95, false);
+    b.add_tapered_cylinder([-0.16, -0.04, -0.03], [-0.36, -0.09, -0.07], 0.028, 0.026, 10, MAT_DARK, 0.9, true);
+
+    // 4. Articulated Science Scan Platform Boom (`+X` opposite RTG, carrying ISS cameras/UVS/IRIS!)
+    b.add_tapered_cylinder([0.10, 0.02, -0.02], [0.27, 0.06, -0.03], 0.009, 0.008, 6, MAT_METAL, 0.95, false);
+    b.add_box([0.28, 0.07, -0.03], [0.042, 0.032, 0.028], MAT_GOLD, 1.0);
+    b.add_tapered_cylinder([0.31, 0.08, -0.03], [0.35, 0.10, -0.03], 0.014, 0.014, 8, MAT_DARK, 1.0, true);
+
+    // 5. Iconic 13 m Fiberglass Magnetometer Boom (`+Y` long slender truss!)
+    b.add_tapered_cylinder([0.0, 0.10, -0.02], [0.0, 0.56, -0.05], 0.009, 0.006, 6, MAT_METAL, 0.92, true);
+    b.add_box([0.0, 0.56, -0.05], [0.016, 0.018, 0.016], MAT_GOLD, 1.0);
+
+    // 6. Dual 10 m Planetary Radio Astronomy (PRA) / Plasma Wave (PWS) Whip Antennas (`-Y` V-pair!)
+    b.add_tapered_cylinder([-0.03, -0.08, -0.03], [-0.26, -0.44, -0.08], 0.004, 0.0025, 6, MAT_METAL, 1.0, false);
+    b.add_tapered_cylinder([0.03, -0.08, -0.03], [0.26, -0.44, -0.08], 0.004, 0.0025, 6, MAT_METAL, 1.0, false);
+
+    b.finish()
+}
+
+/// 9. Multi-Country Deep-Space Planetary Orbiter (`Chandrayaan-2`, `LRO`, `Danuri`, `MRO`, `MAVEN`,
+///    `Mars Express`, `ExoMars TGO`, `Hope`, `Tianwen-1`, `Akatsuki`, `Juno`, `Europa Clipper`,
+///    `JUICE`, `BepiColombo`, `Psyche`, `Lucy`, `Gaia`, `Euclid`):
+///    Gold MLI foil bus, articulated high-gain parabolic dish, twin large sapphire solar wings & radar/optics!
+fn build_planetary_orbiter() -> (Vec<CraftVertex>, Vec<u32>) {
+    let mut b = MeshBuilder::new();
+    // Gold MLI insulated octagonal spacecraft bus
+    b.add_tapered_cylinder([0.0, -0.10, 0.0], [0.0, 0.10, 0.0], 0.11, 0.11, 8, MAT_GOLD, 1.0, true);
+    // High-gain parabolic deep-space dish on `+Z` top deck
+    b.add_tapered_cylinder([0.0, 0.0, 0.11], [0.0, 0.0, 0.17], 0.04, 0.15, 16, MAT_WHITE, 1.0, true);
+    b.add_tapered_cylinder([0.0, 0.0, 0.14], [0.0, 0.0, 0.23], 0.006, 0.014, 8, MAT_METAL, 1.0, true);
+    // Science camera / radar instrument barrel facing nadir (`-Z`)
+    b.add_tapered_cylinder([0.0, 0.04, -0.10], [0.0, 0.04, -0.18], 0.036, 0.030, 10, MAT_DARK, 1.0, true);
+    // Twin wide articulated blue-sapphire solar wings spanning `X = -0.50..+0.50`
+    b.add_box([0.0, 0.0, 0.0], [0.49, 0.010, 0.010], MAT_METAL, 0.95);
+    b.add_box([-0.31, 0.0, 0.0], [0.18, 0.088, 0.005], MAT_SOLAR, 1.0);
+    b.add_box([0.31, 0.0, 0.0], [0.18, 0.088, 0.005], MAT_SOLAR, 1.0);
+    // Subtle cyan ion-drive / attitude thruster beacon aft (`-Y`)
+    b.add_tapered_cylinder([0.0, -0.10, 0.0], [0.0, -0.15, 0.0], 0.025, 0.016, 10, MAT_METAL, 0.9, true);
+    b.add_box([0.0, -0.155, 0.0], [0.012, 0.008, 0.012], MAT_STROBE_ION, 1.0);
+    b.finish()
+}
+
+/// 10. Heliophysics Solar Probe (`Parker Solar Probe`, `Solar Orbiter`, `Aditya-L1`):
+///     Thick hexagonal carbon-composite Thermal Protection System (TPS) heat shield facing Sun (`+Y`),
+///     hexagonal bus in umbra behind shield, liquid-cooled solar fins & trailing FIELDS magnetometer boom!
+fn build_solar_probe() -> (Vec<CraftVertex>, Vec<u32>) {
+    let mut b = MeshBuilder::new();
+    // Iconic thick white-ceramic / dark-carbon hexagonal TPS Heat Shield (`+Y` sunward face)
+    b.add_tapered_cylinder([0.0, 0.22, 0.0], [0.0, 0.26, 0.0], 0.22, 0.22, 6, MAT_WHITE, 1.0, true);
+    b.add_tapered_cylinder([0.0, 0.19, 0.0], [0.0, 0.22, 0.0], 0.21, 0.22, 6, MAT_DARK, 0.95, true);
+    // Truss standoffs + hexagonal gold-foiled bus tucked in shadow behind heat shield
+    b.add_tapered_cylinder([0.0, -0.10, 0.0], [0.0, 0.19, 0.0], 0.11, 0.12, 6, MAT_GOLD, 1.0, true);
+    // Retractable liquid-cooled photovoltaic wings & radiators
+    b.add_box([-0.24, -0.02, 0.0], [0.12, 0.065, 0.006], MAT_SOLAR, 1.0);
+    b.add_box([0.24, -0.02, 0.0], [0.12, 0.065, 0.006], MAT_SOLAR, 1.0);
+    // Trailing magnetometer & FIELDS plasma-wave boom (`-Y`) + whip antennas
+    b.add_tapered_cylinder([0.0, -0.10, 0.0], [0.0, -0.48, 0.0], 0.010, 0.007, 6, MAT_METAL, 0.95, true);
+    b.add_box([0.0, -0.48, 0.0], [0.022, 0.022, 0.022], MAT_GOLD, 1.0);
+    b.add_tapered_cylinder([-0.14, 0.18, 0.0], [-0.42, 0.24, 0.0], 0.004, 0.0025, 6, MAT_METAL, 1.0, false);
+    b.add_tapered_cylinder([0.14, 0.18, 0.0], [0.42, 0.24, 0.0], 0.004, 0.0025, 6, MAT_METAL, 1.0, false);
+    b.finish()
+}
+
+/// 11. New Horizons Outer Solar System Probe (`2.7 m` span):
+///     Gold-foil triangular grand-piano bus, prominent `2.1 m` white HGA dish, black RTG power cylinder & LORRI!
+fn build_new_horizons_probe() -> (Vec<CraftVertex>, Vec<u32>) {
+    let mut b = MeshBuilder::new();
+    // Triangular gold-foil grand-piano spacecraft bus
+    b.add_tapered_cylinder([0.0, 0.0, -0.08], [0.0, 0.0, 0.04], 0.22, 0.20, 3, MAT_GOLD, 1.0, true);
+    // Prominent 2.1 m white parabolic HGA dish on top (`+Z`)
+    b.add_tapered_cylinder([0.0, 0.0, 0.04], [0.0, 0.0, 0.15], 0.06, 0.30, 18, MAT_WHITE, 1.0, true);
+    b.add_tapered_cylinder([0.0, 0.0, 0.10], [0.0, 0.0, 0.24], 0.008, 0.020, 8, MAT_METAL, 1.0, true);
+    // Black finned GPHS-RTG nuclear generator protruding from one apex (`+X`)
+    b.add_tapered_cylinder([0.16, 0.0, -0.02], [0.48, 0.0, -0.04], 0.042, 0.036, 10, MAT_DARK, 0.95, true);
+    // LORRI long-range optical telescope barrel (`-Y`)
+    b.add_tapered_cylinder([-0.06, -0.14, -0.02], [-0.06, -0.26, -0.02], 0.030, 0.028, 10, MAT_DARK, 1.0, true);
+    b.finish()
+}
+
 #[inline]
 fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -697,7 +882,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_six_3d_craft_meshes_have_rich_valid_pbr_geometry() {
+    fn all_eleven_3d_craft_meshes_have_rich_valid_pbr_geometry() {
         let classes = [
             CraftClass::SpaceStation,
             CraftClass::LeoStarlink,
@@ -705,6 +890,11 @@ mod tests {
             CraftClass::GeoWeather,
             CraftClass::SpaceTelescope,
             CraftClass::Airliner,
+            CraftClass::JwstTelescope,
+            CraftClass::VoyagerProbe,
+            CraftClass::PlanetaryOrbiter,
+            CraftClass::SolarProbe,
+            CraftClass::NewHorizonsProbe,
         ];
         for cls in classes {
             let (verts, idx) = build_craft_mesh(cls);

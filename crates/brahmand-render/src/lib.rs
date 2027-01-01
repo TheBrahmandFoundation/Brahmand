@@ -21,8 +21,9 @@ pub mod textures;
 
 pub use atlas::{TILE_ATLAS_CAPACITY, TILE_ATLAS_DIM, TileAtlasGpu};
 pub use camera::{
-    CameraMode, CursorPickContext, CursorZoomPick, TouchGestureController, TouchGestureDelta,
-    UniverseCamera, pick_zoom_target_under_cursor,
+    CameraMode, CosmicHoverPick, CursorPickContext, CursorZoomPick, TouchGestureController,
+    TouchGestureDelta, UniverseCamera, pick_cosmic_target_under_cursor,
+    pick_zoom_target_under_cursor,
 };
 pub use craft_meshes::{CraftInstance, CraftVertex, build_craft_mesh};
 pub use renderer::{

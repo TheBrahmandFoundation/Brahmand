@@ -4,15 +4,16 @@
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, Pos2, RichText, Stroke};
 
 use brahmand_kernel::{
-    AU_METERS, BackupDestinationKind, BodyMotionTelemetry, CURATED_WORLD_OBSERVER_PRESETS,
-    CosmicMotionTelemetry, EARTH_SIDEREAL_OMEGA_RAD_S, Epoch, ExoplanetFilterPreset,
-    ExoplanetRecord, FirstRunStep, GroundedOmniverseBrief, IdentifiedStarCatalog, LY_PER_PARSEC,
+    AU_METERS, BackupDestinationKind, BlackHoleRecord, BodyMotionTelemetry,
+    CURATED_WORLD_OBSERVER_PRESETS, CosmicMotionTelemetry, DeepSpaceMissionRecord,
+    EARTH_SIDEREAL_OMEGA_RAD_S, Epoch, ExoplanetFilterPreset, ExoplanetRecord, FirstRunStep,
+    GroundedOmniverseBrief, IdentifiedStarCatalog, LY_PER_PARSEC, LiveDeepSpaceMissionState,
     LiveFlightState, LiveObserverLocation, LiveSatelliteState, LiveSkySnapshot,
-    MAJOR_SOLAR_SYSTEM_BODIES, NAIF_EARTH, NAIF_SUN, NeoCloseApproachRecord, OrbitRegime,
-    PARSEC_METERS, PerformanceTier, PlanetaryMoonCatalog, RenderFrameSnapshot,
-    SatelliteOmmRecord, SatelliteVisibilityMask, SimulationMode, SpeedTelemetry,
-    StartupGateState, SubSolarPoint, SurfaceGravityProfile, TwilightPhase,
-    moon_parent_barycenter_id, snodgrass_ulrich_omega_deg_per_day,
+    MAJOR_SOLAR_SYSTEM_BODIES, NAIF_EARTH, NAIF_SUN, NamedExtragalacticCatalog, NebulaRecord,
+    NeoCloseApproachRecord, OrbitRegime, PARSEC_METERS, PerformanceTier, PlanetaryMoonCatalog,
+    RenderFrameSnapshot, SatelliteOmmRecord, SatelliteVisibilityMask, SgrAStarOrbit,
+    SimulationMode, SpeedTelemetry, StartupGateState, SubSolarPoint, SurfaceGravityProfile,
+    TwilightPhase, moon_parent_barycenter_id, snodgrass_ulrich_omega_deg_per_day,
 };
 use brahmand_render::{
     CameraMode, ExoplanetSystemRenderView, ScreenProjection, UniverseCamera,
@@ -153,19 +154,30 @@ pub enum HudCommand {
     FocusFlight(String),
     ToggleMilkyWayDiffuse,
     FlyToIdentifiedStar(usize),
+    // Build 209: Deep-Space Missions/Voyagers, Milky Way Nebulae/Dust, Real Black Holes & Named Galaxies
+    ToggleMissions,
+    ToggleNebulae,
+    ToggleBlackHoles,
+    FlyToMission(String),
+    FlyToNebula(String),
+    FlyToBlackHole(String),
+    FlyToNamedGalaxy(usize),
     ClearInspectorFocus,
 }
 
-/// Subtle cursor hover acquisition target shown when pointing at another planet, moon, or star.
+/// Universal hover acquisition tooltip across EVERY object class & scale (planets, moons, satellites,
+/// flights, 26 deep-space missions/Voyagers, 137,746 stars, 18 nebulae, 15 black holes, 35,000+ named galaxies!).
 #[derive(Debug, Clone)]
 pub struct HoverTargetIndicator {
     pub screen_x: f32,
     pub screen_y: f32,
-    pub label: String,
-    pub is_star: bool,
+    pub title: String,
+    pub subtitle: String,
+    pub hint: String,
+    pub accent_rgb: [u8; 3],
 }
 
-/// Realism Leap (Build 206/207/208) live telemetry & search slice embedded in `HudState`.
+/// Realism Leap & Build 209 live telemetry & search slice embedded in `HudState`.
 pub struct RealismHudState<'a> {
     pub search_query_buf: &'a mut String,
     pub sat_mask: SatelliteVisibilityMask,
@@ -182,6 +194,19 @@ pub struct RealismHudState<'a> {
     pub focused_flight: Option<&'a LiveFlightState>,
     pub live_flights_list: &'a [LiveFlightState],
     pub show_milky_way_diffuse: bool,
+    pub show_missions: bool,
+    pub show_nebulae: bool,
+    pub show_black_holes: bool,
+    pub mission_catalog: &'a [DeepSpaceMissionRecord],
+    pub live_missions: &'a [LiveDeepSpaceMissionState],
+    pub focused_mission_id: Option<&'a str>,
+    pub nebulae: &'a [NebulaRecord],
+    pub focused_nebula_id: Option<&'a str>,
+    pub black_holes: &'a [BlackHoleRecord],
+    pub sgr_a_s_stars: &'a [SgrAStarOrbit],
+    pub focused_black_hole_id: Option<&'a str>,
+    pub named_extragalactic: Option<&'a NamedExtragalacticCatalog>,
+    pub focused_galaxy_idx: Option<usize>,
     pub identified_stars: Option<&'a IdentifiedStarCatalog>,
     pub focused_star_idx: Option<usize>,
     pub moon_catalog: Option<&'a PlanetaryMoonCatalog>,
@@ -209,6 +234,19 @@ impl<'a> RealismHudState<'a> {
             focused_flight: None,
             live_flights_list: &[],
             show_milky_way_diffuse: true,
+            show_missions: false,
+            show_nebulae: false,
+            show_black_holes: false,
+            mission_catalog: &[],
+            live_missions: &[],
+            focused_mission_id: None,
+            nebulae: &[],
+            focused_nebula_id: None,
+            black_holes: &[],
+            sgr_a_s_stars: &[],
+            focused_black_hole_id: None,
+            named_extragalactic: None,
+            focused_galaxy_idx: None,
             identified_stars: None,
             focused_star_idx: None,
             moon_catalog: None,
@@ -404,7 +442,24 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
     } else {
         screen_rect.height() - 14.0
     };
-    let mut placed_boxes: Vec<egui::Rect> = Vec::with_capacity(state.projections.len() + 4);
+    let mut placed_boxes: Vec<egui::Rect> = Vec::with_capacity(state.projections.len() + 6);
+    // Reserve active hover tooltip box first so background labels NEVER collide with the hover card!
+    if let Some(hov) = state.realism.hover_target
+        && hov.screen_x >= vp_left
+        && hov.screen_x <= vp_right
+        && hov.screen_y >= vp_top
+        && hov.screen_y <= vp_bottom
+    {
+        let est_w = (hov.title.len().max(hov.subtitle.len()) as f32 * 6.8 + 26.0).clamp(180.0, 360.0);
+        let est_h = 56.0_f32;
+        let px = if hov.screen_x + 18.0 + est_w <= vp_right {
+            hov.screen_x + 18.0
+        } else {
+            (hov.screen_x - 18.0 - est_w).max(vp_left + 4.0)
+        };
+        let py = (hov.screen_y - est_h * 0.5).clamp(vp_top, (vp_bottom - est_h).max(vp_top));
+        placed_boxes.push(egui::Rect::from_min_size(Pos2::new(px, py), egui::Vec2::new(est_w, est_h)).expand(6.0));
+    }
     // Reserve every resolved globe's screen disk so pinpoint/moon labels never overlap planet faces!
     for proj in state.projections {
         if proj.apparent_radius_px >= 10.0 {
@@ -417,10 +472,10 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
     }
 
     for proj in state.projections {
-        if proj.screen_x < vp_left
-            || proj.screen_x > vp_right
-            || proj.screen_y < vp_top
-            || proj.screen_y > vp_bottom
+        if proj.screen_x < vp_left + 12.0
+            || proj.screen_x > vp_right - 12.0
+            || proj.screen_y < vp_top + 10.0
+            || proj.screen_y > vp_bottom - 10.0
         {
             continue;
         }
@@ -454,22 +509,28 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
             let txt_col = if proj.naif_id == state.selected_body {
                 sage_space
             } else {
-                Color32::from_rgba_unmultiplied(234, 242, 250, 228)
+                Color32::from_rgba_unmultiplied(234, 242, 250, 232)
             };
-            let galley = bg_painter.layout_no_wrap(label, FontId::monospace(10.5), txt_col);
+            let galley = bg_painter.layout_no_wrap(label, FontId::monospace(10.2), txt_col);
             let sz = galley.size();
-            // Place cleanly inside `[vp_left, vp_right]` — automatically flip left near the right HUD edge!
-            let label_x = if pos.x + 14.0 + sz.x <= vp_right {
-                pos.x + 14.0
+            // Place strictly inside `[vp_left + 12, vp_right - 12]` — never clip under left/right HUD panels!
+            let label_x = if pos.x + 14.0 + sz.x <= vp_right - 8.0 {
+                (pos.x + 14.0).max(vp_left + 12.0)
             } else {
-                (pos.x - 14.0 - sz.x).max(vp_left)
+                (pos.x - 14.0 - sz.x).max(vp_left + 12.0)
             };
-            // Greedy 2D bounding-box de-overlap with vertical nudging so zero labels collide!
+            if label_x + sz.x > vp_right - 4.0 {
+                continue;
+            }
+            // Strict 2D bounding-box de-overlap with generous padding so ZERO labels ever collide!
             let mut chosen_rect: Option<egui::Rect> = None;
-            for dy in [0.0_f32, -18.0, 18.0, -36.0, 36.0, -54.0, 54.0, -72.0, 72.0] {
-                let top_y = (pos.y - sz.y * 0.5 - 2.0 + dy).clamp(vp_top, (vp_bottom - sz.y).max(vp_top));
+            for dy in [
+                0.0_f32, -22.0, 22.0, -44.0, 44.0, -66.0, 66.0, -88.0, 88.0, -110.0, 110.0,
+            ] {
+                let top_y = (pos.y - sz.y * 0.5 - 2.0 + dy)
+                    .clamp(vp_top + 4.0, (vp_bottom - sz.y - 4.0).max(vp_top + 4.0));
                 let cand = egui::Rect::from_min_size(Pos2::new(label_x, top_y), sz);
-                let padded = cand.expand2(egui::Vec2::new(6.0, 3.0));
+                let padded = cand.expand2(egui::Vec2::new(10.0, 6.0));
                 if !placed_boxes.iter().any(|b| b.intersects(padded)) {
                     chosen_rect = Some(cand);
                     placed_boxes.push(padded);
@@ -553,22 +614,23 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
         );
     }
 
-    // 1c. Subtle Cross-Target Cursor Hover Acquisition Reticle (Build 208: indicates another planet/star ready for scroll-zoom!)
-    if state.active_scale == CosmicScaleTab::SolarSystem
-        && let Some(hov) = state.realism.hover_target
+    // 1c. Universal Cross-Target Cursor Hover Reticle & Rich Tooltip (Build 209: works across ALL
+    //     scales & EVERY object class — planets, moons, missions/Voyagers, sats, flights, stars, nebulae, black holes & named galaxies!)
+    if let Some(hov) = state.realism.hover_target
         && hov.screen_x >= vp_left
         && hov.screen_x <= vp_right
         && hov.screen_y >= vp_top
         && hov.screen_y <= vp_bottom
     {
         let p = Pos2::new(hov.screen_x, hov.screen_y);
-        let ring_col = if hov.is_star {
-            Color32::from_rgba_unmultiplied(251, 191, 36, 220)
-        } else {
-            Color32::from_rgba_unmultiplied(127, 217, 107, 230)
-        };
+        let ring_col = Color32::from_rgba_unmultiplied(
+            hov.accent_rgb[0],
+            hov.accent_rgb[1],
+            hov.accent_rgb[2],
+            235,
+        );
         let r = 14.0_f32;
-        let arm = 5.0_f32;
+        let arm = 5.5_f32;
         for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
             let corner = Pos2::new(p.x + sx * r, p.y + sy * r);
             bg_painter.line_segment(
@@ -580,33 +642,51 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                 Stroke::new(1.5, ring_col),
             );
         }
-        let galley = bg_painter.layout_no_wrap(hov.label.clone(), FontId::monospace(10.2), ring_col);
-        let sz = galley.size();
-        let pill_x = if p.x + 18.0 + sz.x + 14.0 <= vp_right {
+        let g_title =
+            bg_painter.layout_no_wrap(hov.title.clone(), FontId::proportional(11.5), ring_col);
+        let g_sub = bg_painter.layout_no_wrap(
+            hov.subtitle.clone(),
+            FontId::monospace(9.4),
+            Color32::from_rgb(228, 236, 245),
+        );
+        let g_hint = bg_painter.layout_no_wrap(
+            hov.hint.clone(),
+            FontId::monospace(8.6),
+            Color32::from_rgb(162, 184, 204),
+        );
+        let box_w = g_title.size().x.max(g_sub.size().x).max(g_hint.size().x) + 16.0;
+        let box_h = g_title.size().y + g_sub.size().y + g_hint.size().y + 14.0;
+        let pill_x = if p.x + 18.0 + box_w <= vp_right {
             p.x + 18.0
         } else {
-            (p.x - 18.0 - sz.x - 14.0).max(vp_left)
+            (p.x - 18.0 - box_w).max(vp_left)
         };
-        let pill_y = (p.y - sz.y * 0.5 - 4.0).clamp(vp_top, (vp_bottom - sz.y - 8.0).max(vp_top));
-        let pill_rect = egui::Rect::from_min_size(
-            Pos2::new(pill_x, pill_y),
-            egui::Vec2::new(sz.x + 14.0, sz.y + 8.0),
-        );
+        let pill_y = (p.y - box_h * 0.5).clamp(vp_top, (vp_bottom - box_h).max(vp_top));
+        let pill_rect = egui::Rect::from_min_size(Pos2::new(pill_x, pill_y), egui::Vec2::new(box_w, box_h));
         bg_painter.rect_filled(
             pill_rect,
-            6.0,
-            Color32::from_rgba_unmultiplied(8, 14, 22, 226),
+            8.0,
+            Color32::from_rgba_unmultiplied(8, 13, 21, 234),
         );
         bg_painter.rect_stroke(
             pill_rect,
-            6.0,
-            Stroke::new(1.0, ring_col),
+            8.0,
+            Stroke::new(1.1, ring_col),
             egui::StrokeKind::Inside,
         );
+        let y0 = pill_rect.min.y + 5.0;
+        let y1 = y0 + g_title.size().y + 2.0;
+        let y2 = y1 + g_sub.size().y + 2.0;
+        bg_painter.galley(Pos2::new(pill_rect.min.x + 8.0, y0), g_title, ring_col);
         bg_painter.galley(
-            Pos2::new(pill_rect.min.x + 7.0, pill_rect.min.y + 4.0),
-            galley,
-            ring_col,
+            Pos2::new(pill_rect.min.x + 8.0, y1),
+            g_sub,
+            Color32::from_rgb(228, 236, 245),
+        );
+        bg_painter.galley(
+            Pos2::new(pill_rect.min.x + 8.0, y2),
+            g_hint,
+            Color32::from_rgb(162, 184, 204),
         );
     }
     }
@@ -736,6 +816,29 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                                     format!("★ {sname} · {:.0} km", *distance_m / 1_000.0)
                                 }
                             }
+                            CameraMode::TargetDeepSkyOrbit { distance_m, .. } => {
+                                let obj_name = state
+                                    .realism
+                                    .focused_black_hole_id
+                                    .and_then(|id| state.realism.black_holes.iter().find(|b| b.id == id))
+                                    .map(|b| b.short_name.clone())
+                                    .or_else(|| {
+                                        state
+                                            .realism
+                                            .focused_nebula_id
+                                            .and_then(|id| state.realism.nebulae.iter().find(|n| n.id == id))
+                                            .map(|n| n.name.clone())
+                                    })
+                                    .unwrap_or_else(|| "Deep Sky".into());
+                                let d_ly = (*distance_m / PARSEC_METERS) * LY_PER_PARSEC;
+                                if d_ly >= 0.05 {
+                                    format!("● {obj_name} · {d_ly:.1} ly")
+                                } else if *distance_m >= 0.02 * AU_METERS {
+                                    format!("● {obj_name} · {:.2} AU", *distance_m / AU_METERS)
+                                } else {
+                                    format!("● {obj_name} · {:.0} km", *distance_m / 1_000.0)
+                                }
+                            }
                         },
                     };
                     ui.label(
@@ -834,6 +937,33 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                         .clicked()
                     {
                         cmds.push(HudCommand::ToggleFlights);
+                    }
+                    if ui
+                        .selectable_label(
+                            state.realism.show_missions,
+                            pill_text("Missions", state.realism.show_missions),
+                        )
+                        .clicked()
+                    {
+                        cmds.push(HudCommand::ToggleMissions);
+                    }
+                    if ui
+                        .selectable_label(
+                            state.realism.show_nebulae,
+                            pill_text("Nebulae", state.realism.show_nebulae),
+                        )
+                        .clicked()
+                    {
+                        cmds.push(HudCommand::ToggleNebulae);
+                    }
+                    if ui
+                        .selectable_label(
+                            state.realism.show_black_holes,
+                            pill_text("BHs", state.realism.show_black_holes),
+                        )
+                        .clicked()
+                    {
+                        cmds.push(HudCommand::ToggleBlackHoles);
                     }
                     if ui
                         .selectable_label(
@@ -984,7 +1114,7 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                     ui.add(
                         egui::TextEdit::singleline(state.realism.search_query_buf)
                             .desired_width(214.0)
-                            .hint_text("Sirius, Titan, ISS, Triton, flight…"),
+                            .hint_text("Voyager, JWST, Sgr A*, Orion, M31, Sirius…"),
                     );
                     let q_trimmed = state.realism.search_query_buf.trim().to_string();
                     if !q_trimmed.is_empty() {
@@ -1001,6 +1131,115 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                                     .clicked()
                                 {
                                     cmds.push(HudCommand::FocusBody(nid));
+                                    state.realism.search_query_buf.clear();
+                                }
+                                shown += 1;
+                            }
+                        }
+                        // Active Deep-Space Missions & Voyagers 1 & 2 (26 real spacecraft!)
+                        for m in state.realism.live_missions {
+                            if shown >= 8 {
+                                break;
+                            }
+                            if m.name.to_ascii_lowercase().contains(&ql)
+                                || m.short_name.to_ascii_lowercase().contains(&ql)
+                                || m.agency.to_ascii_lowercase().contains(&ql)
+                                || m.category.to_ascii_lowercase().contains(&ql)
+                            {
+                                if ui
+                                    .small_button(
+                                        RichText::new(format!(
+                                            "▸ {} ({} · {:.1} AU)",
+                                            m.short_name, m.agency, m.helio_dist_au
+                                        ))
+                                        .size(9.8)
+                                        .color(pal.accent),
+                                    )
+                                    .clicked()
+                                {
+                                    cmds.push(HudCommand::FlyToMission(m.id.clone()));
+                                    state.realism.search_query_buf.clear();
+                                }
+                                shown += 1;
+                            }
+                        }
+                        // Real Identified Black Holes (15 real objects!)
+                        for bh in state.realism.black_holes {
+                            if shown >= 11 {
+                                break;
+                            }
+                            if bh.name.to_ascii_lowercase().contains(&ql)
+                                || bh.short_name.to_ascii_lowercase().contains(&ql)
+                                || bh.host_galaxy.to_ascii_lowercase().contains(&ql)
+                                || ql == "black hole"
+                                || ql == "bh"
+                            {
+                                if ui
+                                    .small_button(
+                                        RichText::new(format!(
+                                            "● {} ({} · {})",
+                                            bh.short_name, bh.category, bh.host_galaxy
+                                        ))
+                                        .size(9.8)
+                                        .color(pal.gold),
+                                    )
+                                    .clicked()
+                                {
+                                    cmds.push(HudCommand::FlyToBlackHole(bh.id.clone()));
+                                    state.realism.search_query_buf.clear();
+                                }
+                                shown += 1;
+                            }
+                        }
+                        // Real Milky Way Nebulae & Dark Molecular Dust Clouds (18 real objects!)
+                        for neb in state.realism.nebulae {
+                            if shown >= 13 {
+                                break;
+                            }
+                            if neb.name.to_ascii_lowercase().contains(&ql)
+                                || neb.catalog_id.to_ascii_lowercase().contains(&ql)
+                                || neb.kind.label().to_ascii_lowercase().contains(&ql)
+                                || ql == "nebula"
+                                || ql == "dust"
+                            {
+                                if ui
+                                    .small_button(
+                                        RichText::new(format!(
+                                            "• {} ({:.0} ly)",
+                                            neb.name,
+                                            neb.distance_ly()
+                                        ))
+                                        .size(9.8)
+                                        .color(Color32::from_rgb(255, 146, 192)),
+                                    )
+                                    .clicked()
+                                {
+                                    cmds.push(HudCommand::FlyToNebula(neb.id.clone()));
+                                    state.realism.search_query_buf.clear();
+                                }
+                                shown += 1;
+                            }
+                        }
+                        // Named Extragalactic Galaxies (35,000+ strictly named, 0 unnamed dots!)
+                        if let Some(gal_cat) = state.realism.named_extragalactic {
+                            for gi in gal_cat.search(&q_trimmed, 4) {
+                                if shown >= 15 {
+                                    break;
+                                }
+                                let g = &gal_cat.records[gi];
+                                if ui
+                                    .small_button(
+                                        RichText::new(format!(
+                                            "★ {} ({:.1} Mly)",
+                                            g.display_name,
+                                            g.distance_mly()
+                                        ))
+                                        .size(9.6)
+                                        .color(Color32::from_rgb(132, 214, 255)),
+                                    )
+                                    .clicked()
+                                {
+                                    cmds.push(HudCommand::FlyToNamedGalaxy(gi));
                                     state.realism.search_query_buf.clear();
                                 }
                                 shown += 1;
@@ -1288,6 +1527,145 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                             cmds.push(HudCommand::FocusFlight(fl.icao24.clone()));
                         }
                     });
+
+                    // Active Multi-Country Deep-Space Missions & Voyagers 1 & 2 (Build 209)
+                    if !state.realism.live_missions.is_empty() {
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!(
+                                "DEEP-SPACE MISSIONS & VOYAGERS ({})",
+                                state.realism.live_missions.len()
+                            ))
+                            .monospace()
+                            .size(9.1)
+                            .color(pal.accent),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for &mid in &[
+                                "voyager-1",
+                                "voyager-2",
+                                "jwst",
+                                "aditya-l1",
+                                "chandrayaan-2",
+                                "parker-solar-probe",
+                                "juno",
+                                "europa-clipper",
+                                "juice",
+                                "new-horizons",
+                                "bepicolombo",
+                                "hope-mars",
+                                "tianwen-1",
+                            ] {
+                                if let Some(m) = state.realism.live_missions.iter().find(|x| x.id == mid) {
+                                    let sel = state.realism.focused_mission_id == Some(mid);
+                                    let tag = if mid.starts_with("voyager") {
+                                        format!("▸ {} ({:.0} AU)", m.short_name, m.helio_dist_au)
+                                    } else {
+                                        format!("▸ {} ({})", m.short_name, m.agency)
+                                    };
+                                    if ui
+                                        .selectable_label(
+                                            sel,
+                                            RichText::new(tag)
+                                                .size(9.0)
+                                                .color(if sel { pal.sel_fg } else { pal.txt_primary }),
+                                        )
+                                        .clicked()
+                                    {
+                                        cmds.push(HudCommand::FlyToMission(mid.to_string()));
+                                    }
+                                }
+                            }
+                        });
+                    }
+
+                    // Real Identified Black Holes (15 real objects — Build 209)
+                    if !state.realism.black_holes.is_empty() {
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!(
+                                "REAL BLACK HOLES ({} · EHT / GAIA)",
+                                state.realism.black_holes.len()
+                            ))
+                            .monospace()
+                            .size(9.1)
+                            .color(pal.gold),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for &bid in &[
+                                "sgr-a-star",
+                                "m87-star",
+                                "cygnus-x1",
+                                "gaia-bh1",
+                                "gaia-bh3",
+                                "centaurus-a-star",
+                                "ton-618",
+                            ] {
+                                if let Some(bh) = state.realism.black_holes.iter().find(|b| b.id == bid) {
+                                    let sel = state.realism.focused_black_hole_id == Some(bid);
+                                    if ui
+                                        .selectable_label(
+                                            sel,
+                                            RichText::new(format!("● {}", bh.short_name))
+                                                .size(9.1)
+                                                .color(if sel { pal.sel_fg } else { pal.gold }),
+                                        )
+                                        .clicked()
+                                    {
+                                        cmds.push(HudCommand::FlyToBlackHole(bid.to_string()));
+                                    }
+                                }
+                            }
+                        });
+                    }
+
+                    // Milky Way Nebulae & Molecular Dust Clouds (18 real objects — Build 209)
+                    if !state.realism.nebulae.is_empty() {
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!(
+                                "MILKY WAY NEBULAE & DUST ({})",
+                                state.realism.nebulae.len()
+                            ))
+                            .monospace()
+                            .size(9.1)
+                            .color(Color32::from_rgb(255, 146, 192)),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for &nid in &[
+                                "orion-m42",
+                                "eagle-m16",
+                                "carina-ngc3372",
+                                "crab-m1",
+                                "horsehead-b33",
+                                "coalsack-c99",
+                                "ring-m57",
+                                "tarantula-ngc2070",
+                            ] {
+                                if let Some(neb) = state.realism.nebulae.iter().find(|n| n.id == nid) {
+                                    let sel = state.realism.focused_nebula_id == Some(nid);
+                                    if ui
+                                        .selectable_label(
+                                            sel,
+                                            RichText::new(format!("• {}", neb.catalog_id))
+                                                .size(9.0)
+                                                .color(if sel {
+                                                    pal.sel_fg
+                                                } else {
+                                                    Color32::from_rgb(255, 176, 210)
+                                                }),
+                                        )
+                                        .clicked()
+                                    {
+                                        cmds.push(HudCommand::FlyToNebula(nid.to_string()));
+                                    }
+                                }
+                            }
+                        });
+                    }
 
                     // 100% Real Identified Stars — Interstellar Quick Jumps
                     if let Some(sc) = state.realism.identified_stars {
@@ -1640,8 +2018,270 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
 
                     ui.add_space(7.0);
 
-                // Dedicated Realism Leap Inspectors: Live Satellite, Live Flight, or Real Identified Star!
-                if let Some(sat) = state.realism.focused_sat {
+                // Dedicated Build 209 & Realism Leap Inspectors:
+                // Mission/Voyager, Real Black Hole, Real Nebula, Named Galaxy, Satellite, Flight, or Star!
+                if let Some(mid) = state.realism.focused_mission_id
+                    && let Some(m) = state.realism.live_missions.iter().find(|x| x.id == mid)
+                {
+                    let rec = state.realism.mission_catalog.iter().find(|r| r.id == mid);
+                    let sp = SpeedTelemetry::from_m_s(m.speed_m_s);
+                    Frame::new()
+                        .fill(pal.card_bg)
+                        .stroke(Stroke::new(1.2, pal.accent))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(9))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("ACTIVE MISSION · {} · JPL HORIZONS", m.agency))
+                                        .monospace()
+                                        .size(9.1)
+                                        .color(pal.accent),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("×").clicked() {
+                                        cmds.push(HudCommand::ClearInspectorFocus);
+                                    }
+                                });
+                            });
+                            ui.label(
+                                RichText::new(format!("▸ {}", m.name))
+                                    .strong()
+                                    .size(14.5)
+                                    .color(pal.txt_primary),
+                            );
+                            let launch_yr = rec.map(|r| r.launch_year).unwrap_or(0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Class   : {} (Launch {launch_yr})\nSun Dist: {:.4} AU\nEarth   : {:.4} AU · {:.2} light-hrs\nSpeed   : {}\nSpan    : {:.1} m (1:1 3D PBR mesh)",
+                                    m.category,
+                                    m.helio_dist_au,
+                                    m.earth_dist_au,
+                                    m.earth_light_hours,
+                                    sp.format_dual_kmh_mph(),
+                                    m.wingspan_m
+                                ))
+                                .monospace()
+                                .size(9.4)
+                                .color(pal.txt_primary),
+                            );
+                            if let Some(r) = rec {
+                                ui.add_space(3.0);
+                                ui.label(
+                                    RichText::new(&r.summary)
+                                        .size(9.6)
+                                        .color(pal.txt_muted),
+                                );
+                            }
+                            ui.add_space(4.0);
+                            if ui
+                                .small_button(
+                                    RichText::new("▸ Fly To 1:1 3D Spacecraft")
+                                        .size(9.8)
+                                        .color(pal.accent),
+                                )
+                                .clicked()
+                            {
+                                cmds.push(HudCommand::FlyToMission(m.id.clone()));
+                            }
+                        });
+                    ui.add_space(6.0);
+                } else if let Some(bid) = state.realism.focused_black_hole_id
+                    && let Some(bh) = state.realism.black_holes.iter().find(|b| b.id == bid)
+                {
+                    let d_txt = if bh.dist_pc >= 1_000_000.0 {
+                        format!("{:.1} Mly ({:.1} Mpc)", bh.distance_ly() / 1_000_000.0, bh.dist_pc / 1_000_000.0)
+                    } else {
+                        format!("{:.0} ly ({:.0} pc)", bh.distance_ly(), bh.dist_pc)
+                    };
+                    let rs_txt = if bh.schwarzschild_radius_km >= 10_000_000.0 {
+                        format!(
+                            "{:.2} AU ({:.2e} km)",
+                            (bh.schwarzschild_radius_km * 1_000.0) / AU_METERS,
+                            bh.schwarzschild_radius_km
+                        )
+                    } else {
+                        format!("{:.1} km", bh.schwarzschild_radius_km)
+                    };
+                    Frame::new()
+                        .fill(pal.card_bg)
+                        .stroke(Stroke::new(1.3, pal.gold))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(9))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("IDENTIFIED BLACK HOLE · GENERAL RELATIVITY")
+                                        .monospace()
+                                        .size(9.0)
+                                        .color(pal.gold),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("×").clicked() {
+                                        cmds.push(HudCommand::ClearInspectorFocus);
+                                    }
+                                });
+                            });
+                            ui.label(
+                                RichText::new(format!("● {}", bh.name))
+                                    .strong()
+                                    .size(14.5)
+                                    .color(pal.txt_primary),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "Class   : {} ({})\nMass    : {:.3e} M☉\nHorizon : R_s = {rs_txt}\nKerr a* : {:.2} · Incl {:.0}° · Jet: {}\nDistance: {d_txt}\nRef     : {}",
+                                    bh.category,
+                                    bh.host_galaxy,
+                                    bh.mass_solar,
+                                    bh.kerr_spin,
+                                    bh.disk_inclination_deg,
+                                    if bh.has_relativistic_jet { "Active" } else { "Quiet" },
+                                    bh.citation
+                                ))
+                                .monospace()
+                                .size(9.3)
+                                .color(pal.txt_primary),
+                            );
+                            if bh.id == "sgr-a-star" && !state.realism.sgr_a_s_stars.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("GRAVITY-MEASURED ORBITING S-STARS:")
+                                        .monospace()
+                                        .size(8.8)
+                                        .color(pal.ring_t),
+                                );
+                                for ss in state.realism.sgr_a_s_stars {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "• {} ({}) · a={:.0} AU · e={:.2} · P={:.1} yr · {:.0} km/s",
+                                            ss.name, ss.spectral_type, ss.semi_major_au, ss.eccentricity, ss.period_yr, ss.pericenter_speed_km_s
+                                        ))
+                                        .monospace()
+                                        .size(8.7)
+                                        .color(pal.txt_muted),
+                                    );
+                                }
+                            }
+                            ui.add_space(4.0);
+                            if ui
+                                .small_button(
+                                    RichText::new("▸ Fly To Event Horizon & Accretion Disk")
+                                        .size(9.8)
+                                        .color(pal.gold),
+                                )
+                                .clicked()
+                            {
+                                cmds.push(HudCommand::FlyToBlackHole(bh.id.clone()));
+                            }
+                        });
+                    ui.add_space(6.0);
+                } else if let Some(nid) = state.realism.focused_nebula_id
+                    && let Some(neb) = state.realism.nebulae.iter().find(|n| n.id == nid)
+                {
+                    Frame::new()
+                        .fill(pal.card_bg)
+                        .stroke(Stroke::new(1.2, Color32::from_rgb(255, 134, 186)))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(9))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("MILKY WAY NEBULA / MOLECULAR CLOUD")
+                                        .monospace()
+                                        .size(9.0)
+                                        .color(Color32::from_rgb(255, 146, 192)),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("×").clicked() {
+                                        cmds.push(HudCommand::ClearInspectorFocus);
+                                    }
+                                });
+                            });
+                            ui.label(
+                                RichText::new(format!("• {}", neb.name))
+                                    .strong()
+                                    .size(14.5)
+                                    .color(pal.txt_primary),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "Catalog : {} · {}\nDistance: {:.0} ly ({:.0} pc)\nDiameter: {:.1} ly ({:.1} pc)\nICRS    : RA {:.2}° · Dec {:+.2}°",
+                                    neb.catalog_id,
+                                    neb.kind.label(),
+                                    neb.distance_ly(),
+                                    neb.dist_pc,
+                                    neb.radius_ly() * 2.0,
+                                    neb.radius_pc * 2.0,
+                                    neb.ra_deg,
+                                    neb.dec_deg
+                                ))
+                                .monospace()
+                                .size(9.3)
+                                .color(pal.txt_primary),
+                            );
+                            ui.add_space(3.0);
+                            ui.label(RichText::new(&neb.summary).size(9.5).color(pal.txt_muted));
+                            ui.add_space(4.0);
+                            if ui
+                                .small_button(
+                                    RichText::new("▸ Fly Into 3D Nebula Cloud")
+                                        .size(9.8)
+                                        .color(Color32::from_rgb(255, 146, 192)),
+                                )
+                                .clicked()
+                            {
+                                cmds.push(HudCommand::FlyToNebula(neb.id.clone()));
+                            }
+                        });
+                    ui.add_space(6.0);
+                } else if let Some(gi) = state.realism.focused_galaxy_idx
+                    && let Some(gal) = state.realism.named_extragalactic.and_then(|c| c.records.get(gi))
+                {
+                    let hubble_km_s = gal.redshift_z * 299_792.458;
+                    Frame::new()
+                        .fill(pal.card_bg)
+                        .stroke(Stroke::new(1.2, Color32::from_rgb(120, 214, 255)))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(9))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("NAMED GALAXY · 100% CATALOG VERIFIED")
+                                        .monospace()
+                                        .size(9.0)
+                                        .color(Color32::from_rgb(120, 214, 255)),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("×").clicked() {
+                                        cmds.push(HudCommand::ClearInspectorFocus);
+                                    }
+                                });
+                            });
+                            ui.label(
+                                RichText::new(format!("★ {}", gal.display_name))
+                                    .strong()
+                                    .size(14.5)
+                                    .color(pal.txt_primary),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "Catalog : {} · {}\nDistance: {:.2} Mly ({:.2} Mpc)\nRedshift: z = {:.5} (cz = {:.0} km/s)\nGroup N : {} members",
+                                    gal.catalog_id,
+                                    gal.category,
+                                    gal.distance_mly(),
+                                    gal.distance_mpc,
+                                    gal.redshift_z,
+                                    hubble_km_s,
+                                    gal.group_members.max(1)
+                                ))
+                                .monospace()
+                                .size(9.4)
+                                .color(pal.txt_primary),
+                            );
+                        });
+                    ui.add_space(6.0);
+                } else if let Some(sat) = state.realism.focused_sat {
                     Frame::new()
                         .fill(pal.card_bg)
                         .stroke(Stroke::new(1.2, pal.gold))
@@ -1929,9 +2569,15 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                             .color(pal.txt_primary),
                     );
                     ui.add_space(3.0);
+                    let named_total = state
+                        .realism
+                        .named_extragalactic
+                        .map(|c| c.records.len())
+                        .unwrap_or(state.labs.cosmicflows_count);
                     ui.label(
                         RichText::new(format!(
-                            "Cosmicflows-4 : {} galaxies\nOpenNGC Gal.  : {} local catalog\nPlanck ΛCDM   : H₀ = 67.4 km/s/Mpc\nUniverse Age  : {:.2} Gyr\nMax Shell     : {:.0} Mpc · D_C(z=1) {:.0} Mpc",
+                            "Named Galaxies: {} (0 unnamed dots!)\nCosmicflows-4 : {} · OpenNGC: {}\nPlanck ΛCDM   : H₀ = 67.4 km/s/Mpc\nUniverse Age  : {:.2} Gyr\nMax Shell     : {:.0} Mpc · D_C(z=1) {:.0} Mpc",
+                            named_total,
                             state.labs.cosmicflows_count,
                             state.labs.openngc_count,
                             state.labs.universe_age_gyr,
@@ -1939,7 +2585,7 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                             state.labs.z1_comoving_mpc
                         ))
                         .monospace()
-                        .size(9.8)
+                        .size(9.7)
                         .color(pal.txt_primary),
                     );
                 } else if state.active_scale == CosmicScaleTab::MilkyWayGalaxy {
@@ -2008,8 +2654,10 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                             .color(pal.txt_primary),
                         );
                     }
-                } else if !matches!(state.camera.mode, CameraMode::TargetStarOrbit { .. })
-                    && let Some(b) = state
+                } else if !matches!(
+                    state.camera.mode,
+                    CameraMode::TargetStarOrbit { .. } | CameraMode::TargetDeepSkyOrbit { .. }
+                ) && let Some(b) = state
                         .snapshot
                         .bodies
                         .iter()

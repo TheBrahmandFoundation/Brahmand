@@ -1,0 +1,22 @@
+{
+  "catalogs": {
+    "jpl-deep-space-missions.json": {
+      "sha256": "d3fd0c367ac9339f4dac7f8359c36be5bd243fcafd79d99ade5529967b3a6186",
+      "bytes": 24033,
+      "record_count": 26,
+      "provenance": "NASA/JPL Horizons REST API (2027-01-01 TDB) + CNSA Tianwen-1 polar orbit"
+    },
+    "real-black-holes.json": {
+      "sha256": "d62bddd78d6fbbe3623639cab87a1853d6bf6a79e2514295cf7f9b66ec47c903",
+      "bytes": 8899,
+      "record_count": 15,
+      "provenance": "EHT / GRAVITY / Gaia DR3 / NED peer-reviewed black hole astrometry & mass measurements"
+    },
+    "real-nebulae-dust.json": {
+      "sha256": "fc21f170767619041575fee15d2fb9b6018547ecca671d00ca6f5171dba1aea8",
+      "bytes": 9545,
+      "record_count": 18,
+      "provenance": "OpenNGC / SIMBAD / VLBA / Gaia DR3 real 3D nebulae & molecular dust cloud catalog"
+    }
+  }
+}

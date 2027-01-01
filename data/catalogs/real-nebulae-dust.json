@@ -1,0 +1,383 @@
+{
+  "nebula_count": 18,
+  "nebulae": [
+    {
+      "id": "orion-m42",
+      "name": "Orion Nebula (M42)",
+      "catalog_id": "M42 \u00b7 NGC 1976",
+      "kind": "EmissionHii",
+      "ra_deg": 83.8221,
+      "dec_deg": -5.3911,
+      "dist_pc": 412.0,
+      "radius_pc": 3.8,
+      "primary_rgb": [
+        0.98,
+        0.34,
+        0.56
+      ],
+      "secondary_rgb": [
+        0.3,
+        0.78,
+        0.96
+      ],
+      "summary": "Nearest massive star-forming H-II region illuminated by the Trapezium OB cluster (VLBA 412 pc)."
+    },
+    {
+      "id": "eagle-m16",
+      "name": "Eagle Nebula \u00b7 Pillars of Creation (M16)",
+      "catalog_id": "M16 \u00b7 NGC 6611",
+      "kind": "EmissionHii",
+      "ra_deg": 274.7,
+      "dec_deg": -13.8067,
+      "dist_pc": 1740.0,
+      "radius_pc": 10.5,
+      "primary_rgb": [
+        0.96,
+        0.42,
+        0.32
+      ],
+      "secondary_rgb": [
+        0.24,
+        0.8,
+        0.76
+      ],
+      "summary": "Iconic photoevaporating molecular hydrogen columns ('Pillars of Creation') sculpted by young O-stars."
+    },
+    {
+      "id": "carina-ngc3372",
+      "name": "Carina Nebula (NGC 3372)",
+      "catalog_id": "NGC 3372 \u00b7 Eta Carinae",
+      "kind": "EmissionHii",
+      "ra_deg": 161.265,
+      "dec_deg": -59.8678,
+      "dist_pc": 2600.0,
+      "radius_pc": 35.0,
+      "primary_rgb": [
+        1.0,
+        0.38,
+        0.28
+      ],
+      "secondary_rgb": [
+        0.28,
+        0.72,
+        0.95
+      ],
+      "summary": "One of the Milky Way's largest star-forming complexes hosting hypergiant Eta Carinae & Cosmic Cliffs."
+    },
+    {
+      "id": "lagoon-m8",
+      "name": "Lagoon Nebula (M8)",
+      "catalog_id": "M8 \u00b7 NGC 6523",
+      "kind": "EmissionHii",
+      "ra_deg": 270.9042,
+      "dec_deg": -24.3867,
+      "dist_pc": 1250.0,
+      "radius_pc": 16.5,
+      "primary_rgb": [
+        0.98,
+        0.32,
+        0.52
+      ],
+      "secondary_rgb": [
+        1.0,
+        0.72,
+        0.42
+      ],
+      "summary": "Giant Sagittarius interstellar cloud with active Bok globules and the Hourglass H-II core."
+    },
+    {
+      "id": "trifid-m20",
+      "name": "Trifid Nebula (M20)",
+      "catalog_id": "M20 \u00b7 NGC 6514",
+      "kind": "EmissionHii",
+      "ra_deg": 270.675,
+      "dec_deg": -23.03,
+      "dist_pc": 1270.0,
+      "radius_pc": 6.4,
+      "primary_rgb": [
+        0.96,
+        0.3,
+        0.54
+      ],
+      "secondary_rgb": [
+        0.34,
+        0.68,
+        1.0
+      ],
+      "summary": "Tri-lobed emission/reflection nebula bisected by crisp dark molecular dust lanes in Sagittarius."
+    },
+    {
+      "id": "rosette-ngc2237",
+      "name": "Rosette Nebula (NGC 2237)",
+      "catalog_id": "NGC 2237 \u00b7 Caldwell 49",
+      "kind": "EmissionHii",
+      "ra_deg": 97.98,
+      "dec_deg": 4.95,
+      "dist_pc": 1600.0,
+      "radius_pc": 20.0,
+      "primary_rgb": [
+        0.95,
+        0.26,
+        0.36
+      ],
+      "secondary_rgb": [
+        0.98,
+        0.64,
+        0.34
+      ],
+      "summary": "Symmetric skull/rose-shaped H-II ring blown hollow by stellar winds from central cluster NGC 2244."
+    },
+    {
+      "id": "crab-m1",
+      "name": "Crab Nebula (M1)",
+      "catalog_id": "M1 \u00b7 NGC 1952 \u00b7 SN 1054",
+      "kind": "SupernovaRemnant",
+      "ra_deg": 83.6331,
+      "dec_deg": 22.0145,
+      "dist_pc": 2000.0,
+      "radius_pc": 1.8,
+      "primary_rgb": [
+        0.42,
+        0.76,
+        1.0
+      ],
+      "secondary_rgb": [
+        1.0,
+        0.42,
+        0.24
+      ],
+      "summary": "Expanding synchrotron supernova remnant powered by the 30.2 Hz Crab Pulsar from SN 1054 CE."
+    },
+    {
+      "id": "veil-ngc6960",
+      "name": "Veil Nebula (NGC 6960)",
+      "catalog_id": "NGC 6960 \u00b7 Cygnus Loop",
+      "kind": "SupernovaRemnant",
+      "ra_deg": 311.425,
+      "dec_deg": 30.7167,
+      "dist_pc": 740.0,
+      "radius_pc": 18.0,
+      "primary_rgb": [
+        0.24,
+        0.86,
+        0.94
+      ],
+      "secondary_rgb": [
+        0.98,
+        0.32,
+        0.44
+      ],
+      "summary": "Delicate shock-heated O-III and H-alpha filaments from a 15,000-year-old supernova in Cygnus."
+    },
+    {
+      "id": "ring-m57",
+      "name": "Ring Nebula (M57)",
+      "catalog_id": "M57 \u00b7 NGC 6720",
+      "kind": "Planetary",
+      "ra_deg": 283.3962,
+      "dec_deg": 33.0292,
+      "dist_pc": 787.0,
+      "radius_pc": 0.42,
+      "primary_rgb": [
+        0.22,
+        0.92,
+        0.84
+      ],
+      "secondary_rgb": [
+        1.0,
+        0.46,
+        0.24
+      ],
+      "summary": "Glowing ionized gas barrel ejected by a dying sun-like star in Lyra (Gaia DR3 parallax 787 pc)."
+    },
+    {
+      "id": "helix-ngc7293",
+      "name": "Helix Nebula (NGC 7293)",
+      "catalog_id": "NGC 7293 \u00b7 Caldwell 63",
+      "kind": "Planetary",
+      "ra_deg": 337.4106,
+      "dec_deg": -20.8371,
+      "dist_pc": 200.0,
+      "radius_pc": 0.88,
+      "primary_rgb": [
+        0.28,
+        0.82,
+        0.98
+      ],
+      "secondary_rgb": [
+        0.98,
+        0.36,
+        0.28
+      ],
+      "summary": "One of the closest bright planetary nebulae to Earth (~650 ly) with radial cometary knots."
+    },
+    {
+      "id": "tarantula-ngc2070",
+      "name": "Tarantula Nebula (NGC 2070)",
+      "catalog_id": "NGC 2070 \u00b7 30 Doradus",
+      "kind": "EmissionHii",
+      "ra_deg": 84.6767,
+      "dec_deg": -69.1008,
+      "dist_pc": 49970.0,
+      "radius_pc": 145.0,
+      "primary_rgb": [
+        1.0,
+        0.36,
+        0.5
+      ],
+      "secondary_rgb": [
+        0.36,
+        0.88,
+        0.96
+      ],
+      "summary": "Most luminous starburst region in the entire Local Group (Large Magellanic Cloud, hosting R136a1)."
+    },
+    {
+      "id": "horsehead-b33",
+      "name": "Horsehead Nebula (Barnard 33)",
+      "catalog_id": "Barnard 33 \u00b7 IC 434",
+      "kind": "DarkMolecular",
+      "ra_deg": 85.2458,
+      "dec_deg": -2.4583,
+      "dist_pc": 422.0,
+      "radius_pc": 1.1,
+      "primary_rgb": [
+        0.1,
+        0.06,
+        0.08
+      ],
+      "secondary_rgb": [
+        0.96,
+        0.26,
+        0.38
+      ],
+      "summary": "Dense cold molecular dust pillar silhouetted against the glowing crimson hydrogen wall of IC 434."
+    },
+    {
+      "id": "coalsack-c99",
+      "name": "Coalsack Dark Nebula",
+      "catalog_id": "Caldwell 99 \u00b7 Crux Dark Cloud",
+      "kind": "DarkMolecular",
+      "ra_deg": 192.5,
+      "dec_deg": -63.0,
+      "dist_pc": 180.0,
+      "radius_pc": 10.5,
+      "primary_rgb": [
+        0.05,
+        0.04,
+        0.05
+      ],
+      "secondary_rgb": [
+        0.32,
+        0.22,
+        0.18
+      ],
+      "summary": "Most prominent naked-eye dark molecular absorption cloud silhouetted against the Southern Milky Way."
+    },
+    {
+      "id": "great-rift-aquila",
+      "name": "Milky Way Great Rift (Aquila\u2013Cygnus Dust Lane)",
+      "catalog_id": "Great Rift \u00b7 Cygnus-Aquila",
+      "kind": "DarkMolecular",
+      "ra_deg": 292.0,
+      "dec_deg": 12.0,
+      "dist_pc": 850.0,
+      "radius_pc": 190.0,
+      "primary_rgb": [
+        0.06,
+        0.04,
+        0.04
+      ],
+      "secondary_rgb": [
+        0.44,
+        0.28,
+        0.18
+      ],
+      "summary": "Vast intervening band of cold molecular dust clouds dividing the luminous Milky Way plane for 3,000+ ly."
+    },
+    {
+      "id": "north-america-ngc7000",
+      "name": "North America Nebula (NGC 7000)",
+      "catalog_id": "NGC 7000 \u00b7 Cygnus Wall",
+      "kind": "EmissionHii",
+      "ra_deg": 314.75,
+      "dec_deg": 44.33,
+      "dist_pc": 790.0,
+      "radius_pc": 14.0,
+      "primary_rgb": [
+        0.98,
+        0.32,
+        0.4
+      ],
+      "secondary_rgb": [
+        0.94,
+        0.62,
+        0.34
+      ],
+      "summary": "Expansive ionized hydrogen cloud near Deneb featuring the dense star-forming Cygnus Wall."
+    },
+    {
+      "id": "omega-m17",
+      "name": "Omega / Swan Nebula (M17)",
+      "catalog_id": "M17 \u00b7 NGC 6618",
+      "kind": "EmissionHii",
+      "ra_deg": 275.1958,
+      "dec_deg": -16.1767,
+      "dist_pc": 1600.0,
+      "radius_pc": 7.5,
+      "primary_rgb": [
+        1.0,
+        0.4,
+        0.52
+      ],
+      "secondary_rgb": [
+        0.98,
+        0.78,
+        0.46
+      ],
+      "summary": "One of the brightest & most massive H-II star-forming nurseries in the Sagittarius-Carina spiral arm."
+    },
+    {
+      "id": "pleiades-m45",
+      "name": "Pleiades Reflection Nebula (M45)",
+      "catalog_id": "M45 \u00b7 NGC 1435 (Merope)",
+      "kind": "Reflection",
+      "ra_deg": 56.75,
+      "dec_deg": 24.1167,
+      "dist_pc": 136.2,
+      "radius_pc": 2.6,
+      "primary_rgb": [
+        0.36,
+        0.7,
+        1.0
+      ],
+      "secondary_rgb": [
+        0.76,
+        0.9,
+        1.0
+      ],
+      "summary": "Fine interstellar dust cloud scattering brilliant sapphire starlight from the Seven Sisters cluster."
+    },
+    {
+      "id": "pipe-nebula",
+      "name": "Pipe Dark Nebula (Barnard 59\u201378)",
+      "catalog_id": "Barnard 59\u201378 \u00b7 Ophiuchus",
+      "kind": "DarkMolecular",
+      "ra_deg": 263.25,
+      "dec_deg": -26.0,
+      "dist_pc": 145.0,
+      "radius_pc": 8.2,
+      "primary_rgb": [
+        0.05,
+        0.04,
+        0.05
+      ],
+      "secondary_rgb": [
+        0.42,
+        0.28,
+        0.2
+      ],
+      "summary": "Nearby dark molecular cloud complex silhouetted prominently against the golden Galactic Center bulge."
+    }
+  ]
+}

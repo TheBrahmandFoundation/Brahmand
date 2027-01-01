@@ -84,6 +84,42 @@ impl MarkerInstance {
     }
 }
 
+/// GPU-instanced volumetric 3D nebula / dark molecular dust cloud billboard record (`Pass 9B`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct NebulaInstance {
+    /// Camera-relative virtual 3D position (`xyz`) and half-extent in virtual units (`w`).
+    pub pos_extent: [f32; 4],
+    /// Primary optical emission/dust RGB (`xyz`) + `kind` (`0..4`).
+    pub primary_kind: [f32; 4],
+    /// Secondary optical emission/backlight RGB (`xyz`) + deterministic seed (`w`).
+    pub secondary_seed: [f32; 4],
+}
+
+impl NebulaInstance {
+    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
+        MarkerInstance::layout()
+    }
+}
+
+/// GPU-instanced relativistic ray-marched black hole accretion disk + photon ring + jet record (`Pass 9C`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct BlackHoleInstance {
+    /// Camera-relative virtual 3D position (`xyz`) and outer visual radius (`w`).
+    pub pos_radius: [f32; 4],
+    /// Spin/jet axis unit vector (`xyz`) + `has_relativistic_jet` (`w > 0.5`).
+    pub axis_jet: [f32; 4],
+    /// `(kerr_spin, inclination_rad, glow_boost, phase_seed)`.
+    pub params: [f32; 4],
+}
+
+impl BlackHoleInstance {
+    pub fn layout() -> wgpu::VertexBufferLayout<'static> {
+        MarkerInstance::layout()
+    }
+}
+
 /// Vertex for razor-thin real DE440 orbital trajectory lines & AU pinpoint glares.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]

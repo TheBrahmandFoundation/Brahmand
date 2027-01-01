@@ -159,7 +159,8 @@ impl OrbitRegime {
     }
 }
 
-/// Real 3D PBR vehicle mesh class rendered for satellites and live commercial aircraft.
+/// Real 3D PBR vehicle mesh class rendered for Earth satellites, commercial airliners,
+/// and all 26 active multi-country deep-space missions & Voyagers 1 & 2!
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CraftClass {
     SpaceStation = 0,
@@ -168,17 +169,39 @@ pub enum CraftClass {
     GeoWeather = 3,
     SpaceTelescope = 4,
     Airliner = 5,
+    JwstTelescope = 6,
+    VoyagerProbe = 7,
+    PlanetaryOrbiter = 8,
+    SolarProbe = 9,
+    NewHorizonsProbe = 10,
 }
 
 impl CraftClass {
+    pub const COUNT: usize = 11;
+
+    pub fn from_mission_mesh(kind: brahmand_data::MissionMeshKind) -> Self {
+        match kind {
+            brahmand_data::MissionMeshKind::JwstTelescope => Self::JwstTelescope,
+            brahmand_data::MissionMeshKind::VoyagerProbe => Self::VoyagerProbe,
+            brahmand_data::MissionMeshKind::PlanetaryOrbiter => Self::PlanetaryOrbiter,
+            brahmand_data::MissionMeshKind::SolarProbe => Self::SolarProbe,
+            brahmand_data::MissionMeshKind::NewHorizonsProbe => Self::NewHorizonsProbe,
+        }
+    }
+
     pub fn nominal_wingspan_m(self) -> f64 {
         match self {
-            Self::SpaceStation => 109.0,  // ISS full solar array span (109 m)
-            Self::SpaceTelescope => 13.2, // Hubble OTA length / solar span
-            Self::GeoWeather => 24.0,     // GOES-16/18 solar array + magnetometer span
-            Self::MeoGnss => 19.5,        // GPS III / Galileo solar wingspan
-            Self::LeoStarlink => 9.8,     // Starlink v2 mini bus + solar array
-            Self::Airliner => 36.0,       // A320 / B737-class commercial jetliner wingspan
+            Self::SpaceStation => 109.0,    // ISS full solar array span (109 m)
+            Self::SpaceTelescope => 13.2,   // Hubble OTA length / solar span
+            Self::GeoWeather => 24.0,       // GOES-16/18 solar array + magnetometer span
+            Self::MeoGnss => 19.5,          // GPS III / Galileo solar wingspan
+            Self::LeoStarlink => 9.8,       // Starlink v2 mini bus + solar array
+            Self::Airliner => 36.0,         // A320 / B737-class commercial jetliner wingspan
+            Self::JwstTelescope => 21.2,    // JWST 5-layer Kapton sunshield length (21.2 m)
+            Self::VoyagerProbe => 13.0,     // Voyager 1/2 magnetometer boom + 3.7m HGA dish
+            Self::PlanetaryOrbiter => 14.0, // Deep-space planetary orbiter solar wingspan
+            Self::SolarProbe => 4.0,        // Parker Solar Probe / Aditya-L1 heatshield & bus
+            Self::NewHorizonsProbe => 2.7,  // New Horizons 2.1m HGA dish & RTG span
         }
     }
 }

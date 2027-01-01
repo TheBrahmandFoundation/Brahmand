@@ -484,27 +484,42 @@ pub fn exoplanet_kepler_state_at_jd(
     ([px, py, pz], [vx, vy, vz], r_au)
 }
 
-/// Physical Planckian blackbody sRGB color for a host star effective temperature `T_eff` (`2,200..30,000 K`).
+/// Physical Planckian blackbody LINEAR RGB chromaticity for a star of effective temperature `T_eff`
+/// (`2,200..38,000 K`), calibrated for linear-to-sRGB swapchains (`Bgra8UnormSrgb`) with faithful
+/// astrophysical spectral separation (`O/B` sapphire-blue, `A` icy blue-white, `F` warm white,
+/// `G` solar gold-white, `K` rich amber-orange, `M` fiery crimson-orange — zero double-gamma washout!).
 pub fn blackbody_rgb_from_teff(teff_k: f64) -> [f32; 3] {
-    let t = (teff_k.clamp(1_800.0, 30_000.0) / 100.0) as f32;
-    let r = if t <= 66.0 {
+    let t = (teff_k.clamp(1_900.0, 38_000.0) / 100.0) as f32;
+    let r_srgb = if t <= 66.0 {
         1.0
     } else {
         (1.292_936_2 * (t - 60.0).powf(-0.133_204_76)).clamp(0.0, 1.0)
     };
-    let g = if t <= 66.0 {
+    let g_srgb = if t <= 66.0 {
         (0.390_081_58 * t.ln() - 0.631_841_4).clamp(0.0, 1.0)
     } else {
         (1.129_890_9 * (t - 60.0).powf(-0.075_514_85)).clamp(0.0, 1.0)
     };
-    let b = if t >= 66.0 {
+    let b_srgb = if t >= 66.0 {
         1.0
     } else if t <= 19.0 {
         0.0
     } else {
         (0.543_206_8 * (t - 10.0).ln() - 1.196_254_1).clamp(0.0, 1.0)
     };
-    [r, g, b]
+    // Subtle astrophysical saturation boost in sRGB before converting to TRUE LINEAR RGB so
+    // `Bgra8UnormSrgb` displays unmistakable Rigel blue, Sirius ice-white, Sol gold, Arcturus amber & Betelgeuse red!
+    let luma = 0.2126 * r_srgb + 0.7152 * g_srgb + 0.0722 * b_srgb;
+    let sat = 1.42_f32;
+    let rs = (luma + (r_srgb - luma) * sat).clamp(0.08, 1.0);
+    let gs = (luma + (g_srgb - luma) * sat).clamp(0.05, 1.0);
+    let bs = (luma + (b_srgb - luma) * sat).clamp(0.03, 1.0);
+    // Convert sRGB -> Linear RGB (`powf(2.2)`) and peak-normalize so hue stays 100% pure!
+    let rl = rs.powf(2.2);
+    let gl = gs.powf(2.2);
+    let bl = bs.powf(2.2);
+    let peak = rl.max(gl).max(bl).max(1e-4);
+    [rl / peak, gl / peak, bl / peak]
 }
 
 impl ExoplanetSystemCatalog {
