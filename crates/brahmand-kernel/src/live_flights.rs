@@ -250,6 +250,10 @@ pub struct LiveFlightState {
     pub ecef_m: [f64; 3],
     pub icrs_rel_earth_m: [f64; 3],
     pub heading_icrs: [f64; 3],
+    /// Smooth climb/descent nose pitch angle in radians (`+` nose up, `-` descending).
+    pub pitch_rad: f32,
+    /// Smooth turn bank roll angle in radians (`+` right wing down).
+    pub bank_rad: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -259,6 +263,9 @@ struct TrackedFlight {
     cur_lat_deg: f64,
     cur_lon_deg: f64,
     cur_alt_m: f64,
+    /// Smoothed heading (`deg`) & bank roll (`rad`) for fluid 3D airliner orientation.
+    cur_track_deg: f64,
+    smoothed_bank_rad: f64,
     /// Residual blend delta smoothly damped to zero over `0.8 s` on poll updates (zero teleport!).
     blend_dlat: f64,
     blend_dlon: f64,
@@ -294,6 +301,13 @@ pub struct LiveFlightTracker {
     pub last_source_label: String,
     pub live_poll_count: u64,
     last_target: Arc<Mutex<Option<(f64, f64, f64)>>>,
+    // Pre-allocated continuous snapshot buffer (zero per-frame 34k String allocations!)
+    cached_snapshot: Vec<LiveFlightState>,
+    cached_snapshot_keys: Vec<String>,
+    cached_snapshot_max: usize,
+    cached_snapshot_pinned: Option<String>,
+    tracks_revision: u64,
+    cached_snapshot_revision: u64,
 }
 
 impl LiveFlightTracker {
@@ -313,6 +327,12 @@ impl LiveFlightTracker {
             last_source_label: "OpenSky + adsb.fi (Cached Snapshot)".into(),
             live_poll_count: 0,
             last_target: Arc::new(Mutex::new(None)),
+            cached_snapshot: Vec::new(),
+            cached_snapshot_keys: Vec::new(),
+            cached_snapshot_max: 0,
+            cached_snapshot_pinned: None,
+            tracks_revision: 0,
+            cached_snapshot_revision: u64::MAX,
         };
 
         let now_s = unix_now_s();
@@ -348,6 +368,12 @@ impl LiveFlightTracker {
             last_source_label: "Offline Test Feed".into(),
             live_poll_count: 0,
             last_target: Arc::new(Mutex::new(None)),
+            cached_snapshot: Vec::new(),
+            cached_snapshot_keys: Vec::new(),
+            cached_snapshot_max: 0,
+            cached_snapshot_pinned: None,
+            tracks_revision: 0,
+            cached_snapshot_revision: u64::MAX,
         };
         tracker.merge_records(records, false);
         tracker
@@ -363,16 +389,23 @@ impl LiveFlightTracker {
         for rec in records {
             let key = rec.icao24.clone();
             if let Some(existing) = self.tracks.get_mut(&key) {
-                // Capture discrepancy between dead-reckoned display position & fresh truth to blend over 0.8 s
-                let mut dlon = existing.cur_lon_deg - rec.lon_deg;
-                if dlon > 180.0 {
-                    dlon -= 360.0;
-                } else if dlon < -180.0 {
-                    dlon += 360.0;
+                if is_live {
+                    // Capture discrepancy between dead-reckoned display position & fresh truth to blend over 0.8 s
+                    let mut dlon = existing.cur_lon_deg - rec.lon_deg;
+                    if dlon > 180.0 {
+                        dlon -= 360.0;
+                    } else if dlon < -180.0 {
+                        dlon += 360.0;
+                    }
+                    existing.blend_dlat = (existing.cur_lat_deg - rec.lat_deg).clamp(-1.0, 1.0);
+                    existing.blend_dlon = dlon.clamp(-1.0, 1.0);
+                    existing.blend_dalt = (existing.cur_alt_m - rec.altitude_m).clamp(-1_500.0, 1_500.0);
+                } else {
+                    existing.blend_dlat = 0.0;
+                    existing.blend_dlon = 0.0;
+                    existing.blend_dalt = 0.0;
+                    existing.cur_track_deg = rec.track_deg;
                 }
-                existing.blend_dlat = (existing.cur_lat_deg - rec.lat_deg).clamp(-1.0, 1.0);
-                existing.blend_dlon = dlon.clamp(-1.0, 1.0);
-                existing.blend_dalt = (existing.cur_alt_m - rec.altitude_m).clamp(-1_500.0, 1_500.0);
                 existing.cur_lat_deg = rec.lat_deg;
                 existing.cur_lon_deg = rec.lon_deg;
                 existing.cur_alt_m = rec.altitude_m;
@@ -400,6 +433,8 @@ impl LiveFlightTracker {
                         cur_lat_deg: rec.lat_deg,
                         cur_lon_deg: rec.lon_deg,
                         cur_alt_m: rec.altitude_m,
+                        cur_track_deg: rec.track_deg,
+                        smoothed_bank_rad: 0.0,
                         blend_dlat: 0.0,
                         blend_dlon: 0.0,
                         blend_dalt: 0.0,
@@ -411,6 +446,7 @@ impl LiveFlightTracker {
                 added_new = true;
             }
         }
+        self.tracks_revision = self.tracks_revision.wrapping_add(1);
         if added_new {
             // Keep airborne high-speed flights first for clean priority under lower tier caps
             self.ordered_keys.retain(|k| self.tracks.contains_key(k));
@@ -426,16 +462,33 @@ impl LiveFlightTracker {
         camera_altitude_km: f64,
         viewing_earth: bool,
     ) {
-        let dt = dt_s.clamp(0.0, 0.25);
+        let dt = dt_s.clamp(0.0, 2.5);
         // Smooth 0.8 s exponential blend decay (`exp(-dt / 0.25)` settles 96% within 0.8 s)
         let decay = (-dt / 0.25).exp();
+        let hdg_alpha = 1.0 - (-dt / 0.6).exp();
 
-        // Advance every aircraft along its true WGS84 geodesic at 120 FPS!
+        // Advance every aircraft along its true WGS84 geodesic at 120 FPS with smooth heading & bank!
         for tr in self.tracks.values_mut() {
             tr.elapsed_since_update_s += dt;
             if !tr.record.on_ground && tr.record.ground_speed_m_s > 1.0 {
-                // Keep cached baseline snapshots looping smoothly without drifting away forever (> 180 s)
-                let step_dt = if !tr.is_live_polled && tr.elapsed_since_update_s > 180.0 {
+                // Smooth shortest-arc heading tracking -> realistic aerodynamic bank angle in turns
+                let mut d_hdg = (tr.record.track_deg - tr.cur_track_deg).rem_euclid(360.0);
+                if d_hdg > 180.0 {
+                    d_hdg -= 360.0;
+                }
+                let yaw_step = d_hdg * hdg_alpha;
+                tr.cur_track_deg = (tr.cur_track_deg + yaw_step).rem_euclid(360.0);
+                let yaw_rate_rad_s = if dt > 1e-4 {
+                    yaw_step.to_radians() / dt
+                } else {
+                    0.0
+                };
+                let target_bank =
+                    ((yaw_rate_rad_s * tr.record.ground_speed_m_s) / 9.806_65).atan().clamp(-0.48, 0.48);
+                tr.smoothed_bank_rad += (target_bank - tr.smoothed_bank_rad) * hdg_alpha;
+
+                // Keep cached baseline snapshots looping smoothly along real airways without drifting forever (> 600 s)
+                let step_dt = if !tr.is_live_polled && tr.elapsed_since_update_s > 600.0 {
                     tr.cur_lat_deg = tr.record.lat_deg;
                     tr.cur_lon_deg = tr.record.lon_deg;
                     tr.cur_alt_m = tr.record.altitude_m;
@@ -450,7 +503,7 @@ impl LiveFlightTracker {
                         tr.cur_lon_deg,
                         tr.cur_alt_m,
                         tr.record.ground_speed_m_s,
-                        tr.record.track_deg,
+                        tr.cur_track_deg,
                         tr.record.vertical_rate_m_s,
                         step_dt,
                     );
@@ -470,6 +523,7 @@ impl LiveFlightTracker {
             .retain(|_, tr| !tr.is_live_polled || tr.elapsed_since_update_s <= 90.0);
         if self.tracks.len() != before {
             self.ordered_keys.retain(|k| self.tracks.contains_key(k));
+            self.tracks_revision = self.tracks_revision.wrapping_add(1);
         }
 
         // Receive any completed background live ADS-B poll
@@ -586,6 +640,80 @@ impl LiveFlightTracker {
         });
     }
 
+    /// Read-only view of the zero-allocation continuous flight snapshot buffer.
+    pub fn cached_snapshot(&self) -> &[LiveFlightState] {
+        &self.cached_snapshot
+    }
+
+    /// Clear cached flight snapshot when flights are disabled or out of range.
+    pub fn clear_cached_snapshot(&mut self) {
+        self.cached_snapshot.clear();
+        self.cached_snapshot_keys.clear();
+    }
+
+    /// Zero-allocation in-place 60/120 Hz flight snapshot update (eliminates 34k String clones/frame!).
+    pub fn update_continuous_snapshot(
+        &mut self,
+        epoch: Epoch,
+        max_count: usize,
+        pinned_icao24: Option<&str>,
+    ) -> &[LiveFlightState] {
+        if self.tracks.is_empty() || max_count == 0 {
+            self.cached_snapshot.clear();
+            self.cached_snapshot_keys.clear();
+            return &self.cached_snapshot;
+        }
+        let itrf_to_icrf = transpose3(earth_icrf_to_itrf_matrix(epoch));
+        let needs_rebuild = self.cached_snapshot.is_empty()
+            || self.cached_snapshot_revision != self.tracks_revision
+            || self.cached_snapshot_max != max_count
+            || self.cached_snapshot_pinned.as_deref() != pinned_icao24;
+
+        if needs_rebuild {
+            self.cached_snapshot.clear();
+            self.cached_snapshot_keys.clear();
+            self.cached_snapshot_revision = self.tracks_revision;
+            self.cached_snapshot_max = max_count;
+            self.cached_snapshot_pinned = pinned_icao24.map(str::to_owned);
+
+            if let Some(pin) = pinned_icao24
+                && let Some(tr) = self.tracks.get(pin)
+            {
+                self.cached_snapshot_keys.push(pin.to_owned());
+                self.cached_snapshot.push(build_flight_state(tr, itrf_to_icrf));
+            }
+            let stride = if self.ordered_keys.len() > max_count && max_count > 100 {
+                ((self.ordered_keys.len() - 100) / (max_count - 100).max(1)).max(1)
+            } else {
+                1
+            };
+            for (idx, key) in self.ordered_keys.iter().enumerate() {
+                if self.cached_snapshot.len() >= max_count {
+                    break;
+                }
+                if pinned_icao24 == Some(key.as_str()) {
+                    continue;
+                }
+                if idx >= 100 && stride > 1 && !(idx - 100).is_multiple_of(stride) {
+                    continue;
+                }
+                if let Some(tr) = self.tracks.get(key) {
+                    self.cached_snapshot_keys.push(key.clone());
+                    self.cached_snapshot.push(build_flight_state(tr, itrf_to_icrf));
+                }
+            }
+            return &self.cached_snapshot;
+        }
+
+        // Fast in-place kinematics refresh (0 heap allocations!)
+        for (i, key) in self.cached_snapshot_keys.iter().enumerate() {
+            if let Some(tr) = self.tracks.get(key) {
+                update_flight_state_in_place(tr, &mut self.cached_snapshot[i], itrf_to_icrf);
+            }
+        }
+        &self.cached_snapshot
+    }
+
     /// Snapshot up to `max_count` aircraft into exact WGS84 ECEF + Earth-relative ICRS 3D coordinates
     /// at `epoch`, always preserving `pinned_icao24` (inspected flight) under any tier cap.
     pub fn snapshot_at_epoch(
@@ -685,11 +813,17 @@ fn build_flight_state(tr: &TrackedFlight, itrf_to_icrf: [[f64; 3]; 3]) -> LiveFl
     let lat = (tr.cur_lat_deg + tr.blend_dlat).clamp(-89.999, 89.999);
     let lon = normalize_lon_deg(tr.cur_lon_deg + tr.blend_dlon);
     let alt_m = (tr.cur_alt_m + tr.blend_dalt).max(0.0);
-    // Elevate slightly above WGS84 surface (min +1.5 km visual clearance when seen from orbit, true alt close-up)
     let ecef_m = geodetic_to_wgs84_ecef_m(lat, lon, alt_m);
     let icrs_rel_earth_m = mat3_vec(itrf_to_icrf, ecef_m);
-    let heading_ecef = geodetic_heading_unit_ecef(lat, lon, tr.record.track_deg);
+    let heading_ecef = geodetic_heading_unit_ecef(lat, lon, tr.cur_track_deg);
     let heading_icrs = normalize3(mat3_vec(itrf_to_icrf, heading_ecef));
+    let pitch_rad = if tr.record.ground_speed_m_s > 25.0 {
+        (tr.record.vertical_rate_m_s / tr.record.ground_speed_m_s)
+            .atan()
+            .clamp(-0.32, 0.32) as f32
+    } else {
+        0.0
+    };
 
     LiveFlightState {
         icao24: tr.record.icao24.clone(),
@@ -706,7 +840,7 @@ fn build_flight_state(tr: &TrackedFlight, itrf_to_icrf: [[f64; 3]; 3]) -> LiveFl
         altitude_ft: alt_m / 0.3048,
         ground_speed: SpeedTelemetry::from_m_s(tr.record.ground_speed_m_s),
         ground_speed_kt: tr.record.ground_speed_m_s * M_S_TO_KNOTS,
-        track_deg: tr.record.track_deg,
+        track_deg: tr.cur_track_deg,
         vertical_rate_m_s: tr.record.vertical_rate_m_s,
         vertical_rate_fpm: tr.record.vertical_rate_m_s * M_S_TO_FPM,
         on_ground: tr.record.on_ground,
@@ -714,7 +848,40 @@ fn build_flight_state(tr: &TrackedFlight, itrf_to_icrf: [[f64; 3]; 3]) -> LiveFl
         ecef_m,
         icrs_rel_earth_m,
         heading_icrs,
+        pitch_rad,
+        bank_rad: tr.smoothed_bank_rad as f32,
     }
+}
+
+fn update_flight_state_in_place(
+    tr: &TrackedFlight,
+    out: &mut LiveFlightState,
+    itrf_to_icrf: [[f64; 3]; 3],
+) {
+    let lat = (tr.cur_lat_deg + tr.blend_dlat).clamp(-89.999, 89.999);
+    let lon = normalize_lon_deg(tr.cur_lon_deg + tr.blend_dlon);
+    let alt_m = (tr.cur_alt_m + tr.blend_dalt).max(0.0);
+    let ecef_m = geodetic_to_wgs84_ecef_m(lat, lon, alt_m);
+    let icrs_rel_earth_m = mat3_vec(itrf_to_icrf, ecef_m);
+    let heading_ecef = geodetic_heading_unit_ecef(lat, lon, tr.cur_track_deg);
+    let heading_icrs = normalize3(mat3_vec(itrf_to_icrf, heading_ecef));
+    let pitch_rad = if tr.record.ground_speed_m_s > 25.0 {
+        (tr.record.vertical_rate_m_s / tr.record.ground_speed_m_s)
+            .atan()
+            .clamp(-0.32, 0.32) as f32
+    } else {
+        0.0
+    };
+    out.lat_deg = lat;
+    out.lon_deg = lon;
+    out.altitude_m = alt_m;
+    out.altitude_ft = alt_m / 0.3048;
+    out.track_deg = tr.cur_track_deg;
+    out.ecef_m = ecef_m;
+    out.icrs_rel_earth_m = icrs_rel_earth_m;
+    out.heading_icrs = heading_icrs;
+    out.pitch_rad = pitch_rad;
+    out.bank_rad = tr.smoothed_bank_rad as f32;
 }
 
 fn unix_now_s() -> f64 {

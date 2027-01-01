@@ -100,8 +100,9 @@ pub use live_flights::{
 };
 pub use live_satellites::{
     ALLOWED_CELESTRAK_URL_PREFIX, BRAHMAND_LIVE_USER_AGENT, CELESTRAK_MIN_CACHE_TTL_SECS,
-    LiveSatelliteState, LiveSatelliteTracker, SatelliteCatalogEntry, SatelliteCategory,
-    SatelliteFilter, SatelliteOrbitTrack, classify_satellite, is_allowed_celestrak_url,
+    CraftClass, LiveSatelliteState, LiveSatelliteTracker, OrbitRegime, SatelliteCatalogEntry,
+    SatelliteCategory, SatelliteFilter, SatelliteOrbitTrack, SatelliteVisibilityMask,
+    classify_craft_class, classify_orbit_regime, classify_satellite, is_allowed_celestrak_url,
 };
 pub use coords::{
     COSMIC_CELL_M, CameraRelativeSubmission, CoordinateLevel, DepthFrustumPass, GridPosition,

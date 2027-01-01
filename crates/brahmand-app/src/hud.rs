@@ -8,11 +8,11 @@ use brahmand_kernel::{
     CosmicMotionTelemetry, EARTH_SIDEREAL_OMEGA_RAD_S, Epoch, ExoplanetFilterPreset,
     ExoplanetRecord, FirstRunStep, GroundedOmniverseBrief, IdentifiedStarCatalog, LY_PER_PARSEC,
     LiveFlightState, LiveObserverLocation, LiveSatelliteState, LiveSkySnapshot,
-    MAJOR_SOLAR_SYSTEM_BODIES, NAIF_EARTH, NAIF_SUN, NeoCloseApproachRecord, PARSEC_METERS,
-    PerformanceTier, PlanetaryMoonCatalog, RenderFrameSnapshot, SatelliteFilter,
-    SatelliteOmmRecord, SimulationMode, SpeedTelemetry, StartupGateState, SubSolarPoint,
-    SurfaceGravityProfile, TwilightPhase, moon_parent_barycenter_id,
-    snodgrass_ulrich_omega_deg_per_day,
+    MAJOR_SOLAR_SYSTEM_BODIES, NAIF_EARTH, NAIF_SUN, NeoCloseApproachRecord, OrbitRegime,
+    PARSEC_METERS, PerformanceTier, PlanetaryMoonCatalog, RenderFrameSnapshot,
+    SatelliteOmmRecord, SatelliteVisibilityMask, SimulationMode, SpeedTelemetry,
+    StartupGateState, SubSolarPoint, SurfaceGravityProfile, TwilightPhase,
+    moon_parent_barycenter_id, snodgrass_ulrich_omega_deg_per_day,
 };
 use brahmand_render::{
     CameraMode, ExoplanetSystemRenderView, ScreenProjection, UniverseCamera,
@@ -142,11 +142,13 @@ pub enum HudCommand {
     OpenWhatsNewFromSettings,
     ReplayFirstRunWelcome,
     CloseSettingsOrWhatsNew,
-    // Realism Leap (Build 206): Live Satellites, Live ADS-B Flights, 35 Moons, Free Flight & Real Stars
+    // Realism Leap (Build 206/207): Live 3D Satellites, Granular Orbit Regimes, Live 3D Flights, Free-Hand Fly-By
     ToggleFreeFlight,
     ToggleSatellites,
-    SetSatelliteFilter(SatelliteFilter),
+    ToggleSatelliteRegime(OrbitRegime),
+    ToggleCraftTrails,
     FocusSatellite(u64),
+    ParkBesideFocusedOrbit,
     ToggleFlights,
     FocusFlight(String),
     ToggleMilkyWayDiffuse,
@@ -154,11 +156,11 @@ pub enum HudCommand {
     ClearInspectorFocus,
 }
 
-/// Realism Leap (Build 206) live telemetry & search slice embedded in `HudState`.
+/// Realism Leap (Build 206/207) live telemetry & search slice embedded in `HudState`.
 pub struct RealismHudState<'a> {
     pub search_query_buf: &'a mut String,
-    pub show_satellites: bool,
-    pub satellite_filter: SatelliteFilter,
+    pub sat_mask: SatelliteVisibilityMask,
+    pub regime_counts: (usize, usize, usize, usize, usize),
     pub sat_total_catalog: usize,
     pub sat_rendered_count: usize,
     pub sat_source_label: &'a str,
@@ -180,8 +182,11 @@ impl<'a> RealismHudState<'a> {
     pub fn minimal(search_query_buf: &'a mut String) -> Self {
         Self {
             search_query_buf,
-            show_satellites: false,
-            satellite_filter: SatelliteFilter::All,
+            sat_mask: SatelliteVisibilityMask {
+                master: false,
+                ..SatelliteVisibilityMask::all_enabled()
+            },
+            regime_counts: (0, 0, 0, 0, 0),
             sat_total_catalog: 0,
             sat_rendered_count: 0,
             sat_source_label: "CelesTrak GP OMM",
@@ -565,7 +570,7 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
             glass_frame().show(ui, |ui| {
                 ui.set_min_width(screen_rect.width() - 56.0);
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.spacing_mut().item_spacing.x = 4.5;
                     ui.label(
                         RichText::new("● Brahmand")
                             .strong()
@@ -591,20 +596,45 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                         CosmicScaleTab::MilkyWayGalaxy => "10^21 m · Milky Way".to_string(),
                         CosmicScaleTab::ExtragalacticCosmos => "10^26 m · Cosmic Web".to_string(),
                         CosmicScaleTab::SolarSystem => match &state.camera.mode {
-                            CameraMode::TargetOrbit { distance_m, .. } => {
+                            CameraMode::TargetOrbit {
+                                target_naif_id,
+                                distance_m,
+                                ..
+                            } => {
                                 let body_r = state
                                     .selected_radii_km
                                     .map(|r| r[0] * 1_000.0)
                                     .unwrap_or(6_378_137.0);
-                                let alt_m = (*distance_m - body_r).max(0.0);
-                                if *distance_m >= 0.05 * AU_METERS {
-                                    format!("{:.2} AU", *distance_m / AU_METERS)
+                                let off_len = state.camera.focus_offset_ssb_m.length();
+                                let actual_center_dist = state
+                                    .snapshot
+                                    .bodies
+                                    .iter()
+                                    .find(|b| b.naif_id == *target_naif_id)
+                                    .map(|b| {
+                                        let bp = grid_m(&b.ssb_grid_position);
+                                        let cp = state.camera.position_ssb_m;
+                                        ((cp.x - bp[0]).powi(2)
+                                            + (cp.y - bp[1]).powi(2)
+                                            + (cp.z - bp[2]).powi(2))
+                                        .sqrt()
+                                    })
+                                    .unwrap_or(*distance_m);
+                                let alt_m = (actual_center_dist - body_r).max(0.0);
+                                if off_len > 100.0 && *distance_m < 25_000.0 {
+                                    format!(
+                                        "Fly-By {:.0} m · Alt {:.1} km",
+                                        *distance_m,
+                                        alt_m / 1_000.0
+                                    )
+                                } else if actual_center_dist >= 0.05 * AU_METERS {
+                                    format!("{:.2} AU", actual_center_dist / AU_METERS)
                                 } else if alt_m < 10_000.0 {
                                     format!("Alt {:.0} m (z{})", alt_m, state.deepest_quadtree_zoom)
                                 } else if alt_m < 2_500_000.0 {
                                     format!("Alt {:.1} km (z{})", alt_m / 1_000.0, state.deepest_quadtree_zoom)
                                 } else {
-                                    format!("{:.0} km", *distance_m / 1_000.0)
+                                    format!("{:.0} km", actual_center_dist / 1_000.0)
                                 }
                             }
                             CameraMode::LiveEarthSky { observer, .. } => {
@@ -721,8 +751,8 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                     }
                     if ui
                         .selectable_label(
-                            state.realism.show_satellites,
-                            pill_text("Sats", state.realism.show_satellites),
+                            state.realism.sat_mask.master,
+                            pill_text("Sats", state.realism.sat_mask.master),
                         )
                         .clicked()
                     {
@@ -736,6 +766,15 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                         .clicked()
                     {
                         cmds.push(HudCommand::ToggleFlights);
+                    }
+                    if ui
+                        .selectable_label(
+                            state.realism.sat_mask.show_orbit_paths,
+                            pill_text("Trails", state.realism.sat_mask.show_orbit_paths),
+                        )
+                        .clicked()
+                    {
+                        cmds.push(HudCommand::ToggleCraftTrails);
                     }
                     if ui
                         .selectable_label(state.show_orbits, pill_text("Orbits", state.show_orbits))
@@ -949,7 +988,7 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                             {
                                 if ui
                                     .small_button(
-                                        RichText::new(format!("◆ {} (#{})", sat.name, sat.norad_id))
+                                        RichText::new(format!("● {} (#{})", sat.name, sat.norad_id))
                                             .size(9.8)
                                             .color(pal.ring_t),
                                     )
@@ -1063,57 +1102,118 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                         }
                     }
 
-                    // Live Satellites & Live ADS-B Flights Control Card
+                    // Live 3D Satellites, Granular Orbit Regimes & Live 3D Flights Control Card
                     ui.add_space(6.0);
                     ui.separator();
                     ui.label(
                         RichText::new(format!(
-                            "LIVE SATS ({}/{}) · FLIGHTS ({}/{})",
+                            "LIVE 3D TRAFFIC · SATS {}/{} · FLIGHTS {}/{}",
                             state.realism.sat_rendered_count,
                             state.realism.sat_total_catalog,
                             state.realism.flight_rendered_count,
                             state.realism.flight_total_tracked
                         ))
                         .monospace()
-                        .size(9.2)
+                        .size(8.9)
                         .color(pal.ring_t),
                     );
                     ui.horizontal_wrapped(|ui| {
-                        for f in SatelliteFilter::ALL_FILTERS {
-                            let act = state.realism.satellite_filter == f;
+                        let sats_on = state.realism.sat_mask.master;
+                        if ui
+                            .selectable_label(
+                                sats_on,
+                                RichText::new(if sats_on { "● Sats ON" } else { "○ Sats OFF" })
+                                    .monospace()
+                                    .size(9.0)
+                                    .color(if sats_on { pal.sel_fg } else { pal.txt_muted }),
+                            )
+                            .clicked()
+                        {
+                            cmds.push(HudCommand::ToggleSatellites);
+                        }
+                        let fl_on = state.realism.show_flights;
+                        if ui
+                            .selectable_label(
+                                fl_on,
+                                RichText::new(if fl_on { "✈ Flights ON" } else { "✈ Flights OFF" })
+                                    .monospace()
+                                    .size(9.0)
+                                    .color(if fl_on { pal.sel_fg } else { pal.txt_muted }),
+                            )
+                            .clicked()
+                        {
+                            cmds.push(HudCommand::ToggleFlights);
+                        }
+                        let tr_on = state.realism.sat_mask.show_orbit_paths;
+                        if ui
+                            .selectable_label(
+                                tr_on,
+                                RichText::new(if tr_on { "— Paths/Trails" } else { "— Paths OFF" })
+                                    .monospace()
+                                    .size(9.0)
+                                    .color(if tr_on { pal.sel_fg } else { pal.txt_muted }),
+                            )
+                            .clicked()
+                        {
+                            cmds.push(HudCommand::ToggleCraftTrails);
+                        }
+                    });
+                    let (n_st, n_leo, n_meo, n_geo, n_heo) = state.realism.regime_counts;
+                    let regime_items = [
+                        (OrbitRegime::Stations, n_st),
+                        (OrbitRegime::Leo, n_leo),
+                        (OrbitRegime::Meo, n_meo),
+                        (OrbitRegime::Geo, n_geo),
+                        (OrbitRegime::Heo, n_heo),
+                    ];
+                    ui.horizontal_wrapped(|ui| {
+                        for (reg, cnt) in regime_items {
+                            let on = state.realism.sat_mask.master
+                                && state.realism.sat_mask.regime_enabled(reg);
+                            let lbl = if cnt > 0 {
+                                format!("{} ({cnt})", reg.label())
+                            } else {
+                                reg.label().to_string()
+                            };
                             if ui
                                 .selectable_label(
-                                    act,
-                                    RichText::new(f.label())
+                                    on,
+                                    RichText::new(lbl)
                                         .monospace()
-                                        .size(9.0)
-                                        .color(if act { pal.sel_fg } else { pal.txt_primary }),
+                                        .size(8.8)
+                                        .color(if on { pal.sel_fg } else { pal.txt_muted }),
                                 )
                                 .clicked()
                             {
-                                cmds.push(HudCommand::SetSatelliteFilter(f));
+                                cmds.push(HudCommand::ToggleSatelliteRegime(reg));
                             }
                         }
                     });
                     ui.horizontal_wrapped(|ui| {
                         if ui
-                            .small_button(RichText::new("◆ ISS (25544)").size(9.5).color(pal.gold))
+                            .small_button(RichText::new("● ISS").size(9.3).color(pal.gold))
                             .clicked()
                         {
                             cmds.push(HudCommand::FocusSatellite(25_544));
                         }
                         if ui
-                            .small_button(RichText::new("◆ Tiangong").size(9.5).color(pal.gold))
+                            .small_button(RichText::new("● Hubble").size(9.3).color(pal.gold))
                             .clicked()
                         {
-                            cmds.push(HudCommand::FocusSatellite(48_274));
+                            cmds.push(HudCommand::FocusSatellite(20_580));
+                        }
+                        if ui
+                            .small_button(RichText::new("▸ Park Fly-By").size(9.3).color(pal.accent))
+                            .clicked()
+                        {
+                            cmds.push(HudCommand::ParkBesideFocusedOrbit);
                         }
                         if let Some(fl) = state.realism.live_flights_list.first()
                             && ui
                                 .small_button(
                                     RichText::new(format!("✈ {}", fl.callsign))
-                                        .size(9.5)
-                                        .color(pal.accent),
+                                        .size(9.3)
+                                        .color(pal.ring_t),
                                 )
                                 .clicked()
                         {
@@ -1498,7 +1598,7 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                                 });
                             });
                             ui.label(
-                                RichText::new(format!("◆ {} (#{})", sat.name, sat.norad_id))
+                                RichText::new(format!("● {} (#{})", sat.name, sat.norad_id))
                                     .strong()
                                     .size(14.0)
                                     .color(pal.txt_primary),
@@ -1506,8 +1606,9 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                             let lit_str = if sat.sunlit { "Sunlit" } else { "Earth Umbra" };
                             ui.label(
                                 RichText::new(format!(
-                                    "COSPAR : {} · {}\nAlt    : {:.1} km · Inc {:.2}°\nPeriod : {:.1} min · {}\nSpeed  : {}\nSubSat : {:+.2}°, {:+.2}°\nFeed   : {}",
+                                    "COSPAR : {} · {} ({})\nAlt    : {:.1} km · Inc {:.2}°\nPeriod : {:.1} min · {}\nSpeed  : {}\nSubSat : {:+.2}°, {:+.2}°\nFeed   : {}",
                                     sat.object_id,
+                                    sat.regime.label(),
                                     sat.category.label(),
                                     sat.altitude_km,
                                     sat.inclination_deg,
@@ -1522,6 +1623,17 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                                 .size(9.5)
                                 .color(pal.txt_primary),
                             );
+                            ui.add_space(4.0);
+                            if ui
+                                .small_button(
+                                    RichText::new("▸ Park Beside Path (Watch 3D Fly-By)")
+                                        .size(9.6)
+                                        .color(pal.accent),
+                                )
+                                .clicked()
+                            {
+                                cmds.push(HudCommand::ParkBesideFocusedOrbit);
+                            }
                         });
                     ui.add_space(6.0);
                 } else if let Some(fl) = state.realism.focused_flight {
@@ -1572,6 +1684,17 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                                 .size(9.5)
                                 .color(pal.txt_primary),
                             );
+                            ui.add_space(4.0);
+                            if ui
+                                .small_button(
+                                    RichText::new("▸ Park Beside Corridor (Watch 3D Fly-By)")
+                                        .size(9.6)
+                                        .color(pal.accent),
+                                )
+                                .clicked()
+                            {
+                                cmds.push(HudCommand::ParkBesideFocusedOrbit);
+                            }
                         });
                     ui.add_space(6.0);
                 } else if let Some(star_idx) = state.realism.focused_star_idx
@@ -2418,8 +2541,8 @@ pub fn draw_spatial_hud(ctx: &egui::Context, state: &mut HudState<'_>) -> Vec<Hu
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            RichText::new("F: Free 6-DOF · WASD/QE/ZC · L: My Location · N: Live · S: Sky · T: Theme")
-                                .size(10.0)
+                            RichText::new("Drag: Orbit · Right/Mid-Drag: Pan · Scroll/Pinch: Cursor Zoom · F: 6-DOF · L: Loc · T: Theme")
+                                .size(9.8)
                                 .color(pal.txt_muted),
                         );
                     });

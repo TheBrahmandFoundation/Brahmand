@@ -286,6 +286,7 @@ pub async fn run_overnight_visual_verify_captures(out_dir: &Path) {
                 show_asteroids: false,
                 show_satellites: false,
                 show_flights: false,
+                show_craft_trails: false,
                 show_velocity_vectors: true,
                 selected_body: shot.sel_id,
                 performance_tier: PerformanceTier::Tier3Cinema,
@@ -298,6 +299,7 @@ pub async fn run_overnight_visual_verify_captures(out_dir: &Path) {
                 focused_flight_icao24: None,
                 nearby_resolved_star: None,
                 tile_cache: Some(&mut tile_cache),
+                sync_tile_uploads: true,
             },
         );
         queue.submit(Some(encoder.finish()));
@@ -698,6 +700,7 @@ pub async fn run_live_zoom_verify_captures(out_dir: &Path) {
                     show_asteroids: false,
                     show_satellites: false,
                     show_flights: false,
+                    show_craft_trails: false,
                     show_velocity_vectors: false,
                     selected_body: shot.naif_id,
                     performance_tier: PerformanceTier::Tier3Cinema,
@@ -710,6 +713,7 @@ pub async fn run_live_zoom_verify_captures(out_dir: &Path) {
                     focused_flight_icao24: None,
                     nearby_resolved_star: None,
                     tile_cache: Some(&mut tile_cache),
+                    sync_tile_uploads: true,
                 },
             );
             queue.submit(Some(enc.finish()));

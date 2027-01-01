@@ -14,12 +14,14 @@
 
 pub mod atlas;
 pub mod camera;
+pub mod craft_meshes;
 pub mod mesh;
 pub mod renderer;
 pub mod textures;
 
 pub use atlas::{TILE_ATLAS_CAPACITY, TILE_ATLAS_DIM, TileAtlasGpu};
-pub use camera::{CameraMode, UniverseCamera};
+pub use camera::{CameraMode, TouchGestureController, TouchGestureDelta, UniverseCamera};
+pub use craft_meshes::{CraftInstance, CraftVertex, build_craft_mesh};
 pub use renderer::{
     BrahmandRenderer, CosmicSceneMode, ExoplanetPlanetRenderItem, ExoplanetSystemRenderView,
     OrbitPolyline, RenderSceneInput, RenderStats, ResolvedStarRenderItem, ScreenProjection,

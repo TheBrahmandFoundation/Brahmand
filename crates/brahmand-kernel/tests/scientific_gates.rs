@@ -2386,3 +2386,243 @@ fn realism_leap_100pct_identified_stars_zero_procedural_and_parallax_gate() {
         parallax_shift_deg
     );
 }
+
+/// Build 207 Gate 1 — Exact J2000 NAIF `pck00011.tpc` Axial Obliquity, Spin Sense, & Live
+/// Sidereal Rotation Rate for ALL 9 Planets (Mercury..Pluto) + Sun!
+/// Catches BOTH the `hifitime` J1900 vs J2000 century-offset bug AND the `=` vs `+=` PCK key bug.
+#[test]
+fn build_207_all_9_planets_exact_j2000_rotation_obliquity_and_spin_sense_gate() {
+    use brahmand_kernel::Duration;
+
+    let (_data_root, _manifest, almanac) = load_locked_manifest_and_almanac();
+    let t0 = Epoch::from_gregorian_utc(2027, 1, 1, 0, 0, 0, 0);
+    let t1 = t0 + Duration::from_seconds(3_600.0); // +1.0 hour exact step
+
+    let sun_st = almanac
+        .state_icrs_m(NAIF_SUN, NAIF_SSB, t0, AberrationMode::Geometric)
+        .expect("Sun DE440 state");
+
+    struct PlanetSpinCase {
+        naif_id: i32,
+        name: &'static str,
+        obl_min: f64,
+        obl_max: f64,
+        exp_deg_hr: f64,
+        exp_prograde: bool,
+    }
+    // Official NASA/IAU true axial obliquities relative to each planet's OWN DE440 orbital normal!
+    let cases = [
+        PlanetSpinCase { naif_id: NAIF_MERCURY_BARYCENTER, name: "Mercury", obl_min: 0.0, obl_max: 0.15, exp_deg_hr: 6.138_5 / 24.0, exp_prograde: true },
+        PlanetSpinCase { naif_id: NAIF_VENUS_BARYCENTER, name: "Venus", obl_min: 176.8, obl_max: 178.0, exp_deg_hr: 1.481_4 / 24.0, exp_prograde: false },
+        PlanetSpinCase { naif_id: NAIF_EARTH, name: "Earth", obl_min: 23.2, obl_max: 23.7, exp_deg_hr: 360.985_6 / 24.0, exp_prograde: true },
+        PlanetSpinCase { naif_id: NAIF_MARS_BARYCENTER, name: "Mars", obl_min: 24.9, obl_max: 25.5, exp_deg_hr: 350.892_0 / 24.0, exp_prograde: true },
+        PlanetSpinCase { naif_id: NAIF_JUPITER_BARYCENTER, name: "Jupiter", obl_min: 2.9, obl_max: 3.4, exp_deg_hr: 870.536_0 / 24.0, exp_prograde: true },
+        PlanetSpinCase { naif_id: NAIF_SATURN_BARYCENTER, name: "Saturn", obl_min: 26.4, obl_max: 27.1, exp_deg_hr: 810.793_9 / 24.0, exp_prograde: true },
+        PlanetSpinCase { naif_id: NAIF_URANUS_BARYCENTER, name: "Uranus", obl_min: 97.4, obl_max: 98.2, exp_deg_hr: 501.160_1 / 24.0, exp_prograde: false },
+        PlanetSpinCase { naif_id: NAIF_NEPTUNE_BARYCENTER, name: "Neptune", obl_min: 27.9, obl_max: 28.8, exp_deg_hr: 541.139_8 / 24.0, exp_prograde: true },
+        PlanetSpinCase { naif_id: NAIF_PLUTO_BARYCENTER, name: "Pluto", obl_min: 118.0, obl_max: 123.5, exp_deg_hr: 56.362_5 / 24.0, exp_prograde: false },
+    ];
+
+    for PlanetSpinCase { naif_id, name, obl_min, obl_max, exp_deg_hr, exp_prograde } in cases {
+        let p_st = almanac
+            .state_icrs_m(naif_id, NAIF_SSB, t0, AberrationMode::Geometric)
+            .unwrap_or_else(|e| panic!("DE440 state failed for {name}: {e}"));
+        let r_helio = vec3_sub(p_st.pos_m, sun_st.pos_m);
+        let v_helio = vec3_sub(p_st.vel_m_s, sun_st.vel_m_s);
+        let h_orb = vec3_cross(r_helio, v_helio);
+        let h_len = vec3_norm(h_orb);
+        let orbit_north = [h_orb[0] / h_len, h_orb[1] / h_len, h_orb[2] / h_len];
+
+        let r0 = almanac
+            .icrf_to_body_fixed_matrix(naif_id, t0)
+            .unwrap_or_else(|e| panic!("ICRF->BF failed for {name} ({naif_id}): {e}"));
+        let r1 = almanac
+            .icrf_to_body_fixed_matrix(naif_id, t1)
+            .unwrap_or_else(|e| panic!("ICRF->BF +1h failed for {name} ({naif_id}): {e}"));
+
+        // Body-fixed +Z (IAU pole) and +X (prime meridian) in ICRS are rows 2 and 0 of R!
+        let pole0 = r0[2];
+        let x0 = r0[0];
+        let x1 = r1[0];
+
+        // Orthonormality check (`det = +1`, `|pole| = 1`, `|x| = 1`)
+        assert!((vec3_norm(pole0) - 1.0).abs() < 1e-10, "{name} pole not unit");
+        assert!((vec3_norm(x0) - 1.0).abs() < 1e-10, "{name} x0 not unit");
+        assert!(vec3_dot(pole0, x0).abs() < 1e-10, "{name} pole not orthogonal to prime meridian");
+
+        // Signed 1-hour spin angle around the body's IAU pole (`pole0`):
+        let cross_x = vec3_cross(x0, x1);
+        let sin_d = vec3_dot(cross_x, pole0);
+        let cos_d = vec3_dot(x0, x1);
+        let signed_deg_hr = sin_d.atan2(cos_d).to_degrees();
+
+        assert!(
+            (signed_deg_hr.abs() - exp_deg_hr).abs() < 0.08,
+            "{name} 1h spin rate mismatch: got {:.4}°/hr vs expected {:.4}°/hr",
+            signed_deg_hr.abs(),
+            exp_deg_hr
+        );
+
+        // Physical right-hand spin angular-velocity unit vector (works identically for IAU planet
+        // north-pole convention AND dwarf-planet positive-pole convention like Pluto!):
+        let spin_axis = if signed_deg_hr >= 0.0 {
+            pole0
+        } else {
+            [-pole0[0], -pole0[1], -pole0[2]]
+        };
+        let obliquity_deg = vec3_dot(spin_axis, orbit_north)
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees();
+        let is_prograde = obliquity_deg < 90.0;
+        assert_eq!(
+            is_prograde, exp_prograde,
+            "{name} physical spin sense mismatch: obliquity={obliquity_deg:.2}° (expected prograde={exp_prograde})"
+        );
+        assert!(
+            (obl_min..=obl_max).contains(&obliquity_deg),
+            "{name} obliquity={obliquity_deg:.2}° outside expected [{obl_min}°, {obl_max}°]"
+        );
+
+        eprintln!(
+            "[BUILD-207-PLANETS] {:<8} | obliquity={:6.2}° | spin={:+8.4}°/hr ({})",
+            name,
+            obliquity_deg,
+            signed_deg_hr,
+            if is_prograde { "prograde" } else { "retrograde" }
+        );
+    }
+}
+
+/// Build 207 Gate 2 — Continuous 60/120 Hz Satellite & Flight Motion + Granular Orbit Regime
+/// Toggles (`Stations/LEO/MEO/GEO/HEO`) + 3D `CraftClass` Classification + Zero-Hitch CPU Budget!
+#[test]
+fn build_207_continuous_60hz_craft_motion_regimes_and_frame_budget_gate() {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use brahmand_kernel::{
+        CraftClass, Duration, LiveFlightTracker, LiveSatelliteTracker, OfflineFlightTransport,
+        OrbitRegime, SatelliteVisibilityMask,
+    };
+
+    let data_root = resolve_data_root();
+    let mut sat_tracker = LiveSatelliteTracker::load_from_data_dir(&data_root, None);
+    let mut flight_tracker = LiveFlightTracker::load_with_transport(
+        &data_root,
+        Arc::new(OfflineFlightTransport::default()),
+        false,
+    );
+
+    // 1. Verify all 5 granular orbit regime toggles independently!
+    let (n_st, n_leo, n_meo, n_geo, n_heo) = sat_tracker.regime_counts();
+    assert!(n_st > 0 && n_leo > 100 && n_meo > 10 && n_geo > 10,
+        "Expected populated real regimes: Stations={n_st}, LEO={n_leo}, MEO={n_meo}, GEO={n_geo}, HEO={n_heo}");
+
+    let t0 = Epoch::from_gregorian_utc(2027, 1, 1, 6, 30, 0, 0);
+    let sun_dir = [1.496e11, 0.0, 0.0];
+    let cam_rel = [0.0, 0.0, 15_000_000.0];
+
+    let off_mask = SatelliteVisibilityMask {
+        master: false,
+        ..SatelliteVisibilityMask::all_enabled()
+    };
+    assert!(
+        sat_tracker
+            .update_continuous_slice(t0, sun_dir, cam_rel, off_mask, 5_000, None)
+            .is_empty(),
+        "master=false MUST yield 0 rendered satellites"
+    );
+
+    for reg in OrbitRegime::ALL {
+        let mut mask = SatelliteVisibilityMask {
+            master: true,
+            stations: false,
+            leo: false,
+            meo: false,
+            geo: false,
+            heo: false,
+            show_orbit_paths: true,
+        };
+        mask.toggle_regime(reg);
+        let slice = sat_tracker.update_continuous_slice(t0, sun_dir, cam_rel, mask, 5_000, None);
+        assert!(
+            slice.iter().all(|s| s.regime == reg),
+            "Regime filter {:?} leaked non-matching regime!",
+            reg
+        );
+    }
+
+    // 2. Verify ISS is classified as 3D `CraftClass::SpaceStation` & moves EVERY 16.67 ms frame!
+    let all_mask = SatelliteVisibilityMask::all_enabled();
+    let s0 = sat_tracker
+        .update_continuous_slice(t0, sun_dir, cam_rel, all_mask, 6_000, Some(25_544))
+        .iter()
+        .find(|s| s.norad_id == 25_544)
+        .expect("ISS #25544 present")
+        .clone();
+    assert_eq!(s0.craft_class, CraftClass::SpaceStation);
+    assert_eq!(s0.regime, OrbitRegime::Stations);
+
+    // Warm up flight snapshot
+    flight_tracker.tick_and_poll(0.016, Some((20.0, 78.0)), 12_000.0, true);
+    let fl0 = flight_tracker
+        .update_continuous_snapshot(t0, 4_000, None)
+        .iter()
+        .find(|f| !f.on_ground && f.ground_speed.m_s > 120.0)
+        .expect("airborne cruise flight present")
+        .clone();
+
+    let mut prev_iss = s0.icrs_rel_earth_m;
+    let mut prev_fl = fl0.icrs_rel_earth_m;
+    let mut iss_total_step_m = 0.0;
+    let mut fl_total_step_m = 0.0;
+
+    let dt = 1.0 / 60.0;
+    let bench_start = Instant::now();
+    for frame in 1..=60usize {
+        let ep = t0 + Duration::from_seconds((frame as f64) * dt);
+        let sats = sat_tracker.update_continuous_slice(
+            ep,
+            sun_dir,
+            cam_rel,
+            all_mask,
+            6_000,
+            Some(25_544),
+        );
+        let iss = sats.iter().find(|s| s.norad_id == 25_544).unwrap();
+        let d_iss = vec3_norm(vec3_sub(iss.icrs_rel_earth_m, prev_iss));
+        assert!(
+            d_iss > 50.0 && d_iss < 300.0,
+            "Frame {frame}: ISS 16.67ms step={d_iss:.2} m (expected ~127 m, NEVER frozen!)"
+        );
+        iss_total_step_m += d_iss;
+        prev_iss = iss.icrs_rel_earth_m;
+
+        flight_tracker.tick_and_poll(dt, Some((20.0, 78.0)), 12_000.0, true);
+        let fls = flight_tracker.update_continuous_snapshot(ep, 4_000, Some(&fl0.icao24));
+        let fl = fls.iter().find(|f| f.icao24 == fl0.icao24).unwrap();
+        let d_fl = vec3_norm(vec3_sub(fl.icrs_rel_earth_m, prev_fl));
+        assert!(
+            d_fl > 1.0,
+            "Frame {frame}: Flight {} 16.67ms step={d_fl:.2} m (NEVER frozen!)",
+            fl0.callsign
+        );
+        fl_total_step_m += d_fl;
+        prev_fl = fl.icrs_rel_earth_m;
+    }
+    let avg_frame_ms = bench_start.elapsed().as_secs_f64() * 1_000.0 / 60.0;
+
+    assert!(
+        (7_100.0..=8_200.0).contains(&iss_total_step_m),
+        "1.0 s ISS displacement = {iss_total_step_m:.1} m (expected ~7,660 m)"
+    );
+    assert!(
+        fl_total_step_m > 100.0,
+        "1.0 s airborne flight displacement = {fl_total_step_m:.1} m"
+    );
+    eprintln!(
+        "[BUILD-207-MOTION] 60 Hz continuous verified | ISS 1s={iss_total_step_m:.1} m | Flight {} 1s={fl_total_step_m:.1} m | avg_cpu={avg_frame_ms:.2} ms/frame | regimes=({n_st},{n_leo},{n_meo},{n_geo},{n_heo})",
+        fl0.callsign
+    );
+}

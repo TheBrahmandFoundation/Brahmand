@@ -174,15 +174,21 @@ impl EphemerisAlmanac {
         naif_id: i32,
         epoch: Epoch,
     ) -> Result<[[f64; 3]; 3], EphemerisError> {
-        if naif_id == NAIF_EARTH {
+        let phys_id = if (1..=9).contains(&naif_id) {
+            naif_id * 100 + 99
+        } else {
+            naif_id
+        };
+        if phys_id == NAIF_EARTH {
             return Ok(earth_icrf_to_itrf_matrix(epoch));
         }
-        let body = self.pck.body(naif_id)?;
+        let body = self.pck.body(phys_id)?;
         let rot = body.rotation.as_ref().ok_or_else(|| {
-            EphemerisError::Anise(format!("no IAU rotation model for NAIF body {naif_id}"))
+            EphemerisError::Anise(format!("no IAU rotation model for NAIF body {phys_id}"))
         })?;
-        let et_tdb_s = epoch.to_tdb_seconds();
-        let nut_prec = self.pck.nut_prec_angles_for(naif_id);
+        // Exact ephemeris seconds past J2000.0 TDB (`JD 2451545.0`) — avoids hifitime's J1900 `to_tdb_seconds()` epoch!
+        let et_tdb_s = (epoch.to_jde_tdb_days() - 2_451_545.0) * 86_400.0;
+        let nut_prec = self.pck.nut_prec_angles_for(phys_id);
         Ok(rot.icrf_to_body_fixed_matrix(et_tdb_s, nut_prec))
     }
 

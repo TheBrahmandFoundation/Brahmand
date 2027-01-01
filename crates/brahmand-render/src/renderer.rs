@@ -20,15 +20,15 @@ use std::path::Path;
 use wgpu::util::DeviceExt;
 
 use brahmand_kernel::{
-    AU_METERS, BodyRenderSnapshot, DeepSkyKind, EXTRAGALACTIC_LANDMARKS, ExoplanetHostSystem,
-    ExtragalacticObject, GaiaStarRecord, IdentifiedStarCatalog, IdentifiedStarRecord,
-    LiveFlightState, LiveSatelliteState, NAIF_EARTH, NAIF_JUPITER_BARYCENTER,
-    NAIF_MARS_BARYCENTER, NAIF_MERCURY_BARYCENTER, NAIF_MOON, NAIF_NEPTUNE_BARYCENTER,
-    NAIF_PLUTO_BARYCENTER, NAIF_SATURN_BARYCENTER, NAIF_SUN, NAIF_TITAN, NAIF_TRITON,
-    NAIF_URANUS_BARYCENTER, NAIF_VENUS_BARYCENTER, OpenNgcObject, PARSEC_METERS, PerformanceTier,
-    PlanetaryMoonCatalog, SUN_GALACTIC_Z0_KPC, SUN_GALACTOCENTRIC_R0_KPC, SatelliteCategory,
-    SatelliteOrbitTrack, SbdbAsteroidRecord, SolarActiveRegionSnapshot, SpeedTelemetry,
-    SphericalQuadtreeSelector, TileCacheManager, TileKey, TileLayerKind,
+    AU_METERS, BodyRenderSnapshot, CraftClass, DeepSkyKind, EXTRAGALACTIC_LANDMARKS,
+    ExoplanetHostSystem, ExtragalacticObject, GaiaStarRecord, IdentifiedStarCatalog,
+    IdentifiedStarRecord, LiveFlightState, LiveSatelliteState, NAIF_EARTH,
+    NAIF_JUPITER_BARYCENTER, NAIF_MARS_BARYCENTER, NAIF_MERCURY_BARYCENTER, NAIF_MOON,
+    NAIF_NEPTUNE_BARYCENTER, NAIF_PLUTO_BARYCENTER, NAIF_SATURN_BARYCENTER, NAIF_SUN, NAIF_TITAN,
+    NAIF_TRITON, NAIF_URANUS_BARYCENTER, NAIF_VENUS_BARYCENTER, OpenNgcObject, PARSEC_METERS,
+    PerformanceTier, PlanetaryMoonCatalog, SUN_GALACTIC_Z0_KPC, SUN_GALACTOCENTRIC_R0_KPC,
+    SatelliteCategory, SatelliteOrbitTrack, SbdbAsteroidRecord, SolarActiveRegionSnapshot,
+    SpeedTelemetry, SphericalQuadtreeSelector, TileCacheManager, TileKey, TileLayerKind,
     apparent_visual_magnitude, blackbody_rgb_from_bp_rp, blackbody_rgb_from_teff,
     cosmic_motion_telemetry, galactic_vec_to_icrs, is_planetary_moon,
     known_galactic_landmark_distance_kpc, moon_parent_barycenter_id,
@@ -37,6 +37,7 @@ use brahmand_kernel::{
 
 use crate::atlas::TileAtlasGpu;
 use crate::camera::{CameraMode, UniverseCamera};
+use crate::craft_meshes::{CraftInstance, CraftVertex, build_craft_mesh};
 use crate::mesh::{
     LineVertex, MarkerInstance, PointInstance, SphereVertex, build_cdlod_patch_grid,
     build_saturn_ring_disk, build_solar_prominence_arches, build_unit_sphere,
@@ -48,6 +49,8 @@ const PATCH_UNIFORM_STRIDE: usize = 256;
 const MAX_GPU_PATCHES: usize = 256;
 const MAX_GPU_SATELLITES: usize = 16_000;
 const MAX_GPU_FLIGHTS: usize = 12_000;
+/// Maximum GPU-instanced full lit 3D PBR spacecraft + airliner models drawn simultaneously per frame.
+const MAX_GPU_3D_CRAFT: usize = 2_048;
 /// Synthetic slot ID used when elevating a nearby identified star into a resolved 3D star sphere.
 const RESOLVED_STAR_SLOT_ID: i32 = 90_001;
 
@@ -195,6 +198,8 @@ pub struct RenderSceneInput<'a> {
     pub show_asteroids: bool,
     pub show_satellites: bool,
     pub show_flights: bool,
+    /// Toggle orbital wake streaks, contrail trails, and focused satellite 3D orbit/ground paths.
+    pub show_craft_trails: bool,
     pub show_velocity_vectors: bool,
     pub selected_body: i32,
     pub performance_tier: PerformanceTier,
@@ -207,6 +212,8 @@ pub struct RenderSceneInput<'a> {
     pub focused_flight_icao24: Option<&'a str>,
     pub nearby_resolved_star: Option<&'a ResolvedStarRenderItem>,
     pub tile_cache: Option<&'a mut TileCacheManager>,
+    /// True only in deterministic headless `--verify-*` captures; interactive mode is strictly async (`<= 2` tiles/frame).
+    pub sync_tile_uploads: bool,
 }
 
 /// Frame statistics reported to HUD, Efficiency Governor, and `--verify-realism-leap` harness.
@@ -256,6 +263,7 @@ pub struct BrahmandRenderer {
     asteroid_pipeline: wgpu::RenderPipeline,
     cosmic_pipeline: wgpu::RenderPipeline,
     marker_pipeline: wgpu::RenderPipeline,
+    craft_pipeline: wgpu::RenderPipeline,
 
     sphere_vb: wgpu::Buffer,
     sphere_ib: wgpu::Buffer,
@@ -277,6 +285,12 @@ pub struct BrahmandRenderer {
     ring_vb: wgpu::Buffer,
     ring_ib: wgpu::Buffer,
     ring_index_count: u32,
+    uranus_ring_vb: wgpu::Buffer,
+    uranus_ring_ib: wgpu::Buffer,
+    uranus_ring_index_count: u32,
+
+    craft_meshes: [(wgpu::Buffer, wgpu::Buffer, u32); 6],
+    craft_inst_vb: wgpu::Buffer,
 
     line_vb: wgpu::Buffer,
     line_capacity: usize,
@@ -285,6 +299,7 @@ pub struct BrahmandRenderer {
     star_count: u32,
     asteroid_vb: Option<wgpu::Buffer>,
     asteroid_count: u32,
+    asteroid_scratch: Vec<PointInstance>,
     galaxy_vb: Option<wgpu::Buffer>,
     galaxy_count: u32,
     cosmos_vb: Option<wgpu::Buffer>,
@@ -292,6 +307,12 @@ pub struct BrahmandRenderer {
 
     sat_vb: wgpu::Buffer,
     flight_vb: wgpu::Buffer,
+    // Pre-allocated per-frame scratch buffers (zero heap churn at 120 FPS!)
+    line_verts_scratch: Vec<LineVertex>,
+    sat_markers_scratch: Vec<MarkerInstance>,
+    flight_markers_scratch: Vec<MarkerInstance>,
+    craft_buckets_scratch: [Vec<CraftInstance>; 6],
+    craft_packed_scratch: Vec<CraftInstance>,
 
     pub textures: TextureBank,
 }
@@ -909,6 +930,42 @@ impl BrahmandRenderer {
             cache: None,
         });
 
+        let craft_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("live_3d_pbr_craft_pipeline"),
+            layout: Some(&sky_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("craft_vs"),
+                buffers: &[Some(CraftVertex::layout()), Some(CraftInstance::layout())],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("craft_fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let (sphere_verts, sphere_idx) = build_unit_sphere(128, 80);
         let sphere_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("unit_sphere_vb"),
@@ -945,7 +1002,50 @@ impl BrahmandRenderer {
             usage: wgpu::BufferUsages::INDEX,
         });
 
-        let line_capacity = 65_536usize;
+        // Authentic Uranian ring system (6/5/4/alpha/beta/eta/gamma/delta/epsilon: 41,837..51,149 km = 1.635..2.005 R_U)
+        let (uring_verts, uring_idx) = build_saturn_ring_disk(180, 1.635, 2.005);
+        let uranus_ring_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("uranus_ring_vb"),
+            contents: bytemuck::cast_slice(&uring_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let uranus_ring_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("uranus_ring_ib"),
+            contents: bytemuck::cast_slice(&uring_idx),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+
+        // Upload all 6 multi-part parametric lit PBR 3D vehicle meshes once!
+        let all_craft_classes = [
+            CraftClass::SpaceStation,
+            CraftClass::LeoStarlink,
+            CraftClass::MeoGnss,
+            CraftClass::GeoWeather,
+            CraftClass::SpaceTelescope,
+            CraftClass::Airliner,
+        ];
+        let craft_meshes = all_craft_classes.map(|cls| {
+            let (cv, ci) = build_craft_mesh(cls);
+            let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("craft_mesh_vb"),
+                contents: bytemuck::cast_slice(&cv),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("craft_mesh_ib"),
+                contents: bytemuck::cast_slice(&ci),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            (vb, ib, ci.len() as u32)
+        });
+        let craft_inst_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("craft_instance_vb"),
+            size: (MAX_GPU_3D_CRAFT * std::mem::size_of::<CraftInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let line_capacity = 98_304usize;
         let line_vb = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("orbit_line_vb"),
             size: (line_capacity * std::mem::size_of::<LineVertex>()) as u64,
@@ -988,6 +1088,7 @@ impl BrahmandRenderer {
             asteroid_pipeline,
             cosmic_pipeline,
             marker_pipeline,
+            craft_pipeline,
             sphere_vb,
             sphere_ib,
             sphere_index_count: sphere_idx.len() as u32,
@@ -1005,18 +1106,29 @@ impl BrahmandRenderer {
             ring_vb,
             ring_ib,
             ring_index_count: ring_idx.len() as u32,
+            uranus_ring_vb,
+            uranus_ring_ib,
+            uranus_ring_index_count: uring_idx.len() as u32,
+            craft_meshes,
+            craft_inst_vb,
             line_vb,
             line_capacity,
             star_vb: None,
             star_count: 0,
             asteroid_vb: None,
             asteroid_count: 0,
+            asteroid_scratch: Vec::new(),
             galaxy_vb: None,
             galaxy_count: 0,
             cosmos_vb: None,
             cosmos_count: 0,
             sat_vb,
             flight_vb,
+            line_verts_scratch: Vec::with_capacity(16_384),
+            sat_markers_scratch: Vec::with_capacity(4_096),
+            flight_markers_scratch: Vec::with_capacity(4_096),
+            craft_buckets_scratch: std::array::from_fn(|_| Vec::with_capacity(512)),
+            craft_packed_scratch: Vec::with_capacity(MAX_GPU_3D_CRAFT),
             textures,
         }
     }
@@ -1371,7 +1483,40 @@ impl BrahmandRenderer {
             self.asteroid_count = 0;
             return;
         }
-        let mut instances = Vec::with_capacity(asteroids.len());
+        self.fill_asteroid_scratch(asteroids, jd_tdb);
+        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("jpl_sbdb_asteroid_instances"),
+            contents: bytemuck::cast_slice(&self.asteroid_scratch),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        });
+        self.asteroid_count = self.asteroid_scratch.len() as u32;
+        self.asteroid_vb = Some(buf);
+    }
+
+    /// Zero-reallocation asteroid belt epoch update (`queue.write_buffer` into existing GPU VB — eliminates time-scrub hitches!).
+    pub fn update_sbdb_asteroids_in_place(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        asteroids: &[SbdbAsteroidRecord],
+        jd_tdb: f64,
+    ) {
+        if asteroids.is_empty() {
+            return;
+        }
+        if self.asteroid_vb.is_none() || self.asteroid_count as usize != asteroids.len() {
+            self.upload_sbdb_asteroids(device, asteroids, jd_tdb);
+            return;
+        }
+        self.fill_asteroid_scratch(asteroids, jd_tdb);
+        if let Some(vb) = &self.asteroid_vb {
+            queue.write_buffer(vb, 0, bytemuck::cast_slice(&self.asteroid_scratch));
+        }
+    }
+
+    fn fill_asteroid_scratch(&mut self, asteroids: &[SbdbAsteroidRecord], jd_tdb: f64) {
+        self.asteroid_scratch.clear();
+        self.asteroid_scratch.reserve(asteroids.len());
         for a in asteroids {
             let p_au = sbdb_asteroid_heliocentric_icrs_au(a, jd_tdb);
             let (rgb, size_px, alpha) = match a.orbit_class.as_str() {
@@ -1380,18 +1525,11 @@ impl BrahmandRenderer {
                 "CEN" | "TNO" => ([0.62, 0.80, 0.98], 2.0, 0.56),
                 _ => ([0.84, 0.79, 0.70], 1.65, 0.42),
             };
-            instances.push(PointInstance {
+            self.asteroid_scratch.push(PointInstance {
                 pos_size: [p_au[0] as f32, p_au[1] as f32, p_au[2] as f32, size_px],
                 color_alpha: [rgb[0], rgb[1], rgb[2], alpha],
             });
         }
-        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("jpl_sbdb_asteroid_instances"),
-            contents: bytemuck::cast_slice(&instances),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        self.asteroid_count = instances.len() as u32;
-        self.asteroid_vb = Some(buf);
     }
 
     pub fn loaded_star_count(&self) -> usize {
@@ -1625,16 +1763,15 @@ impl BrahmandRenderer {
             .unwrap_or(100.0);
 
         // Build 1:1 orbital trajectories + Pillar 1 focused satellite 3D orbit & WGS84 ground track
-        // + Pillar C 3D Velocity Direction Arrows!
-        let mut line_verts: Vec<LineVertex> = Vec::with_capacity(8_192);
+        // + Glowing Satellite Orbital Wakes & Aircraft Contrails + Pillar C 3D Velocity Arrows!
+        self.line_verts_scratch.clear();
+        let line_cap = self.line_capacity;
         if scene.show_orbits && live_sky_flag < 0.5 && !in_interstellar {
             for orb in scene.orbits {
                 if orb.points_ssb_m.len() < 2 {
                     continue;
                 }
                 let is_moon_orbit = is_planetary_moon(orb.naif_id) && orb.naif_id != NAIF_MOON;
-                // Keep planet-surface zoom clean for the planet's own heliocentric orbit,
-                // while allowing parent-scoped moon orbits whenever viewing a planet or its moons!
                 if !is_moon_orbit && selected_alt_norm < 1.2 {
                     continue;
                 }
@@ -1648,12 +1785,12 @@ impl BrahmandRenderer {
                     let p1 = to_virtual_camera_relative(
                         DVec3::from_array(seg[1]) - scene.camera.position_ssb_m,
                     );
-                    if line_verts.len() + 2 <= self.line_capacity {
-                        line_verts.push(LineVertex {
+                    if self.line_verts_scratch.len() + 2 <= line_cap {
+                        self.line_verts_scratch.push(LineVertex {
                             position: p0.0.to_array(),
                             color: orb.color,
                         });
-                        line_verts.push(LineVertex {
+                        self.line_verts_scratch.push(LineVertex {
                             position: p1.0.to_array(),
                             color: orb.color,
                         });
@@ -1663,11 +1800,12 @@ impl BrahmandRenderer {
         }
         // Focused satellite 3D orbital ellipse + Earth WGS84 surface ground track!
         if scene.show_satellites
+            && scene.show_craft_trails
             && live_sky_flag < 0.5
             && !in_interstellar
             && let (Some(ep), Some(track)) = (earth_pos, scene.focused_sat_track)
         {
-            let orbit_col = [1.0, 0.88, 0.30, 0.86];
+            let orbit_col = [1.0, 0.88, 0.30, 0.90];
             for seg in track.icrs_rel_earth_pts_m.windows(2) {
                 let p0 = to_virtual_camera_relative(
                     ep + DVec3::from_array(seg[0]) - scene.camera.position_ssb_m,
@@ -1675,9 +1813,9 @@ impl BrahmandRenderer {
                 let p1 = to_virtual_camera_relative(
                     ep + DVec3::from_array(seg[1]) - scene.camera.position_ssb_m,
                 );
-                if line_verts.len() + 2 <= self.line_capacity {
-                    line_verts.push(LineVertex { position: p0.0.to_array(), color: orbit_col });
-                    line_verts.push(LineVertex { position: p1.0.to_array(), color: orbit_col });
+                if self.line_verts_scratch.len() + 2 <= line_cap {
+                    self.line_verts_scratch.push(LineVertex { position: p0.0.to_array(), color: orbit_col });
+                    self.line_verts_scratch.push(LineVertex { position: p1.0.to_array(), color: orbit_col });
                 }
             }
             let gnd_col = [0.24, 0.86, 0.98, 0.58];
@@ -1688,9 +1826,9 @@ impl BrahmandRenderer {
                 let p1 = to_virtual_camera_relative(
                     ep + DVec3::from_array(seg[1]) - scene.camera.position_ssb_m,
                 );
-                if line_verts.len() + 2 <= self.line_capacity {
-                    line_verts.push(LineVertex { position: p0.0.to_array(), color: gnd_col });
-                    line_verts.push(LineVertex { position: p1.0.to_array(), color: gnd_col });
+                if self.line_verts_scratch.len() + 2 <= line_cap {
+                    self.line_verts_scratch.push(LineVertex { position: p0.0.to_array(), color: gnd_col });
+                    self.line_verts_scratch.push(LineVertex { position: p1.0.to_array(), color: gnd_col });
                 }
             }
         }
@@ -1734,62 +1872,165 @@ impl BrahmandRenderer {
                 } else {
                     [0.50, 0.88, 0.42, 0.95]
                 };
-                push_3d_arrow(&mut line_verts, self.line_capacity, start, vel_dir, arrow_len, col);
+                push_3d_arrow(&mut self.line_verts_scratch, line_cap, start, vel_dir, arrow_len, col);
             }
         }
-        if !line_verts.is_empty() {
-            queue.write_buffer(&self.line_vb, 0, bytemuck::cast_slice(&line_verts));
-        }
 
-        // Upload live Earth-orbiting satellite markers & heading-oriented live ADS-B aircraft chevrons
+        // Upload live 3D PBR spacecraft & airliners (seamless distance LOD!) + glowing wakes/contrails
+        // + distant background marker glints!
         let mut sat_draw_count = 0u32;
         let mut flight_draw_count = 0u32;
+        let mut craft_ranges: [(u32, u32); 6] = [(0, 0); 6];
+        for b in &mut self.craft_buckets_scratch {
+            b.clear();
+        }
+        self.sat_markers_scratch.clear();
+        self.flight_markers_scratch.clear();
+
+        let max_3d_per_group = match scene.performance_tier {
+            PerformanceTier::Tier3Cinema => 512usize,
+            PerformanceTier::Tier2High => 280usize,
+            PerformanceTier::Tier1Balanced => 140usize,
+            PerformanceTier::Tier0Legacy => 48usize,
+        };
+
         if live_sky_flag < 0.5
             && !in_interstellar
             && let Some(ep) = earth_pos
         {
             let earth_cam_dist_m = (ep - scene.camera.position_ssb_m).length();
-            if scene.show_satellites && !scene.live_satellites.is_empty() && earth_cam_dist_m < 0.35 * AU_METERS {
+            if scene.show_satellites
+                && !scene.live_satellites.is_empty()
+                && earth_cam_dist_m < 0.35 * AU_METERS
+            {
                 let cap = scene
                     .live_satellites
                     .len()
                     .min(budget.max_satellites)
                     .min(MAX_GPU_SATELLITES);
-                let mut markers = Vec::with_capacity(cap);
+
+                // Select nearest / priority satellites for full multi-part lit 3D PBR meshes
+                let mut sat_3d_count = 0usize;
+                let near_3d_dist_m = (earth_cam_dist_m * 0.92).max(12_000_000.0);
+
                 for sat in scene.live_satellites.iter().take(cap) {
-                    let sat_ssb = ep + DVec3::from_array(sat.icrs_rel_earth_m);
-                    let rel_m = sat_ssb - scene.camera.position_ssb_m;
-                    let (virt_p, _) = to_virtual_camera_relative(rel_m);
+                    let rel_earth = DVec3::from_array(sat.icrs_rel_earth_m);
+                    let sat_ssb = ep + rel_earth;
+                    let rel_cam = sat_ssb - scene.camera.position_ssb_m;
+                    let dist_cam_m = rel_cam.length();
+                    let (virt_p, scale_f) = to_virtual_camera_relative(rel_cam);
                     let is_focused = scene.focused_sat_norad == Some(sat.norad_id);
-                    let mut rgb = sat.category.color_rgb();
+                    let mut rgb = sat.regime.color_rgb();
                     if !sat.sunlit && !is_focused {
-                        rgb = [rgb[0] * 0.62, rgb[1] * 0.65, rgb[2] * 0.78];
+                        rgb = [rgb[0] * 0.68, rgb[1] * 0.72, rgb[2] * 0.85];
                     }
-                    let size_px = if is_focused {
-                        9.5
-                    } else if sat.category == SatelliteCategory::Stations {
-                        7.0
-                    } else if sat.category == SatelliteCategory::Gnss || sat.category == SatelliteCategory::Weather {
-                        4.8
+
+                    let vel_vec = DVec3::from_array(sat.vel_icrs_rel_earth_m_s);
+                    let fwd = vel_vec.normalize_or_zero();
+                    let up_rad = rel_earth.normalize_or_zero();
+
+                    let promote_3d = sat_3d_count < max_3d_per_group
+                        && (is_focused
+                            || sat.craft_class == CraftClass::SpaceStation
+                            || sat.craft_class == CraftClass::SpaceTelescope
+                            || dist_cam_m < near_3d_dist_m);
+
+                    if promote_3d && fwd.length_squared() > 0.25 && up_rad.length_squared() > 0.25 {
+                        // True 1:1 physical meters right beside the spacecraft (`d_cam < 20 km`),
+                        // smoothly blending to crisp readable 3D silhouette scale from orbital overview!
+                        let phys_span_virt = (sat.craft_class.nominal_wingspan_m() * scale_f) as f32;
+                        let virt_d = virt_p.length().max(0.01);
+                        let min_readable = if is_focused {
+                            if dist_cam_m < 25_000.0 {
+                                phys_span_virt // true 1:1 meters for close-up fly-by!
+                            } else {
+                                (virt_d * 0.022).clamp(phys_span_virt, 420.0)
+                            }
+                        } else if sat.craft_class == CraftClass::SpaceStation
+                            || sat.craft_class == CraftClass::SpaceTelescope
+                        {
+                            (virt_d * 0.014).clamp(phys_span_virt, 280.0)
+                        } else {
+                            (virt_d * 0.0075).clamp(phys_span_virt, 130.0)
+                        };
+                        let scale_virt = phys_span_virt.max(min_readable);
+                        let cls_idx = (sat.craft_class as usize).min(4);
+                        self.craft_buckets_scratch[cls_idx].push(CraftInstance {
+                            pos_scale: [virt_p.x, virt_p.y, virt_p.z, scale_virt],
+                            forward_focus: [
+                                fwd.x as f32,
+                                fwd.y as f32,
+                                fwd.z as f32,
+                                if is_focused { 1.0 } else { 0.0 },
+                            ],
+                            up_sunlit: [
+                                up_rad.x as f32,
+                                up_rad.y as f32,
+                                up_rad.z as f32,
+                                if sat.sunlit { 1.0 } else { 0.35 },
+                            ],
+                            tint_phase: [
+                                rgb[0],
+                                rgb[1],
+                                rgb[2],
+                                ((sat.norad_id % 997) as f32) / 997.0,
+                            ],
+                        });
+                        sat_3d_count += 1;
+
+                        // Glowing tapered orbital motion wake streak so smooth 60/120 Hz flight is unmistakable!
+                        if scene.show_craft_trails && self.line_verts_scratch.len() + 4 <= line_cap {
+                            let speed_m_s = vel_vec.length().clamp(1_000.0, 12_000.0);
+                            // ~32 s wake at orbital view, tighter ~3 s wake up close beside the spacecraft
+                            let wake_s = if dist_cam_m < 80_000.0 {
+                                2.2
+                            } else if is_focused {
+                                42.0
+                            } else {
+                                26.0
+                            };
+                            let tail_mid_m = sat_ssb - fwd * (speed_m_s * wake_s * 0.45);
+                            let tail_end_m = sat_ssb - fwd * (speed_m_s * wake_s);
+                            let p_mid = to_virtual_camera_relative(tail_mid_m - scene.camera.position_ssb_m).0;
+                            let p_end = to_virtual_camera_relative(tail_end_m - scene.camera.position_ssb_m).0;
+                            let head_a = if is_focused { 0.85 } else { 0.48 };
+                            self.line_verts_scratch.push(LineVertex {
+                                position: virt_p.to_array(),
+                                color: [rgb[0], rgb[1], rgb[2], head_a],
+                            });
+                            self.line_verts_scratch.push(LineVertex {
+                                position: p_mid.to_array(),
+                                color: [rgb[0], rgb[1], rgb[2], head_a * 0.45],
+                            });
+                            self.line_verts_scratch.push(LineVertex {
+                                position: p_mid.to_array(),
+                                color: [rgb[0], rgb[1], rgb[2], head_a * 0.45],
+                            });
+                            self.line_verts_scratch.push(LineVertex {
+                                position: p_end.to_array(),
+                                color: [rgb[0], rgb[1], rgb[2], 0.0],
+                            });
+                        }
                     } else {
-                        3.4
-                    };
-                    let alpha = if is_focused {
-                        1.0
-                    } else if sat.category == SatelliteCategory::Stations {
-                        0.96
-                    } else {
-                        0.82
-                    };
-                    markers.push(MarkerInstance {
-                        pos_size: [virt_p.x, virt_p.y, virt_p.z, size_px],
-                        color_kind: [rgb[0], rgb[1], rgb[2], 0.0],
-                        heading_alpha: [0.0, 0.0, 1.0, alpha],
-                    });
+                        let size_px = if sat.category == SatelliteCategory::Stations {
+                            6.5
+                        } else if sat.category == SatelliteCategory::Gnss
+                            || sat.category == SatelliteCategory::Weather
+                        {
+                            4.2
+                        } else {
+                            3.0
+                        };
+                        self.sat_markers_scratch.push(MarkerInstance {
+                            pos_size: [virt_p.x, virt_p.y, virt_p.z, size_px],
+                            color_kind: [rgb[0], rgb[1], rgb[2], 0.0],
+                            heading_alpha: [0.0, 0.0, 1.0, if sat.sunlit { 0.84 } else { 0.46 }],
+                        });
+                    }
                 }
-                if !markers.is_empty() {
-                    queue.write_buffer(&self.sat_vb, 0, bytemuck::cast_slice(&markers));
-                    sat_draw_count = markers.len() as u32;
+                if !self.sat_markers_scratch.is_empty() {
+                    queue.write_buffer(&self.sat_vb, 0, bytemuck::cast_slice(&self.sat_markers_scratch));
+                    sat_draw_count = self.sat_markers_scratch.len() as u32;
                 }
             }
 
@@ -1799,54 +2040,168 @@ impl BrahmandRenderer {
                     .len()
                     .min(budget.max_flights)
                     .min(MAX_GPU_FLIGHTS);
-                let mut markers = Vec::with_capacity(cap);
                 let alt_boost_m = if earth_cam_dist_m > 14_000_000.0 {
-                    35_000.0 // subtle orbital clearance above terrain Z so flights read cleanly from LEO/MEO
+                    28_000.0
+                } else if earth_cam_dist_m > 7_200_000.0 {
+                    4_500.0
                 } else {
-                    2_500.0
+                    0.0 // exact true WGS84 GPS altitude when zoomed close into airspace!
                 };
-                for fl in scene.live_flights.iter().take(cap) {
+                let mut air_3d_count = 0usize;
+                for (f_idx, fl) in scene.live_flights.iter().take(cap).enumerate() {
                     let rel_e = DVec3::from_array(fl.icrs_rel_earth_m);
                     let outward = rel_e.normalize_or_zero();
                     let fl_ssb = ep + rel_e + outward * alt_boost_m;
-                    // Back-hemisphere quick cull (Earth horizon) before GPU submission
                     if outward.dot((scene.camera.position_ssb_m - fl_ssb).normalize_or_zero()) < -0.05 {
                         continue;
                     }
-                    let (virt_p, _) = to_virtual_camera_relative(fl_ssb - scene.camera.position_ssb_m);
+                    let rel_cam = fl_ssb - scene.camera.position_ssb_m;
+                    let dist_cam_m = rel_cam.length();
+                    let (virt_p, scale_f) = to_virtual_camera_relative(rel_cam);
                     let is_focused = scene.focused_flight_icao24 == Some(fl.icao24.as_str());
                     let rgb = if is_focused {
-                        [1.0, 0.96, 0.36]
+                        [1.0, 0.96, 0.42]
                     } else if fl.altitude_m > 9_000.0 {
-                        [0.32, 0.94, 1.0] // Cruise jetliners (cyan)
+                        [0.42, 0.94, 1.0]
                     } else if fl.altitude_m > 3_000.0 {
-                        [0.98, 0.78, 0.28] // Climb / descent (warm gold)
+                        [0.98, 0.80, 0.34]
                     } else {
-                        [0.52, 0.96, 0.56] // Low altitude / regional (emerald)
+                        [0.54, 0.96, 0.58]
                     };
-                    let size_px = if is_focused {
-                        11.5
-                    } else if earth_cam_dist_m < 9_500_000.0 {
-                        8.0
+
+                    let hdg = DVec3::from_array(fl.heading_icrs).normalize_or_zero();
+                    // Apply realistic climb/descent pitch and turn bank to 3D airliner orientation!
+                    let right_base = hdg.cross(outward).normalize_or_zero();
+                    let pitch = fl.pitch_rad as f64;
+                    let bank = fl.bank_rad as f64;
+                    let fwd_3d = (hdg * pitch.cos() + outward * pitch.sin()).normalize_or_zero();
+                    let up_pitched = right_base.cross(fwd_3d).normalize_or_zero();
+                    let up_3d = (up_pitched * bank.cos() + right_base * bank.sin()).normalize_or_zero();
+
+                    let promote_3d = air_3d_count < max_3d_per_group
+                        && (is_focused || dist_cam_m < earth_cam_dist_m * 0.88);
+                    if promote_3d && fwd_3d.length_squared() > 0.25 && up_3d.length_squared() > 0.25 {
+                        let phys_span_virt = (CraftClass::Airliner.nominal_wingspan_m() * scale_f) as f32;
+                        let virt_d = virt_p.length().max(0.01);
+                        let min_readable = if is_focused {
+                            if dist_cam_m < 8_000.0 {
+                                phys_span_virt // exact 1:1 36 m wingspan when flying right beside the jet!
+                            } else {
+                                (virt_d * 0.020).clamp(phys_span_virt, 220.0)
+                            }
+                        } else if dist_cam_m < 40_000.0 {
+                            (virt_d * 0.016).max(phys_span_virt)
+                        } else {
+                            (virt_d * 0.0085).clamp(phys_span_virt, 95.0)
+                        };
+                        let scale_virt = phys_span_virt.max(min_readable);
+                        self.craft_buckets_scratch[CraftClass::Airliner as usize].push(CraftInstance {
+                            pos_scale: [virt_p.x, virt_p.y, virt_p.z, scale_virt],
+                            forward_focus: [
+                                fwd_3d.x as f32,
+                                fwd_3d.y as f32,
+                                fwd_3d.z as f32,
+                                if is_focused { 1.0 } else { 0.0 },
+                            ],
+                            up_sunlit: [up_3d.x as f32, up_3d.y as f32, up_3d.z as f32, 1.0],
+                            tint_phase: [rgb[0], rgb[1], rgb[2], ((f_idx % 251) as f32) / 251.0],
+                        });
+                        air_3d_count += 1;
+
+                        // Luminous twin-engine ice-crystal contrail wakes trailing behind airborne jetliners!
+                        if scene.show_craft_trails
+                            && !fl.on_ground
+                            && fl.ground_speed.m_s > 35.0
+                            && self.line_verts_scratch.len() + 8 <= line_cap
+                        {
+                            let contrail_m = if dist_cam_m < 15_000.0 {
+                                (fl.ground_speed.m_s * 4.5).clamp(240.0, 2_500.0)
+                            } else {
+                                (fl.ground_speed.m_s * 480.0).clamp(25_000.0, 190_000.0)
+                            };
+                            let c_col = if fl.altitude_m > 7_500.0 {
+                                [0.92, 0.97, 1.0]
+                            } else {
+                                rgb
+                            };
+                            let ha = if is_focused { 0.92 } else { 0.46 };
+                            let lateral_offsets: &[f64] = if dist_cam_m < 12_000.0 {
+                                &[-6.0, 6.0] // Dual twin-turbofan exhaust trails right behind engines!
+                            } else {
+                                &[0.0]
+                            };
+                            for &lat_m in lateral_offsets {
+                                let start_m = fl_ssb + right_base * lat_m - hdg * (if dist_cam_m < 12_000.0 { 4.5 } else { 0.0 });
+                                let mid_m = start_m - hdg * (contrail_m * 0.42);
+                                let end_m = start_m - hdg * contrail_m;
+                                let p_start = to_virtual_camera_relative(start_m - scene.camera.position_ssb_m).0;
+                                let p_mid = to_virtual_camera_relative(mid_m - scene.camera.position_ssb_m).0;
+                                let p_end = to_virtual_camera_relative(end_m - scene.camera.position_ssb_m).0;
+                                self.line_verts_scratch.push(LineVertex {
+                                    position: p_start.to_array(),
+                                    color: [c_col[0], c_col[1], c_col[2], ha],
+                                });
+                                self.line_verts_scratch.push(LineVertex {
+                                    position: p_mid.to_array(),
+                                    color: [c_col[0], c_col[1], c_col[2], ha * 0.50],
+                                });
+                                self.line_verts_scratch.push(LineVertex {
+                                    position: p_mid.to_array(),
+                                    color: [c_col[0], c_col[1], c_col[2], ha * 0.50],
+                                });
+                                self.line_verts_scratch.push(LineVertex {
+                                    position: p_end.to_array(),
+                                    color: [c_col[0], c_col[1], c_col[2], 0.0],
+                                });
+                            }
+                        }
                     } else {
-                        5.4
-                    };
-                    markers.push(MarkerInstance {
-                        pos_size: [virt_p.x, virt_p.y, virt_p.z, size_px],
-                        color_kind: [rgb[0], rgb[1], rgb[2], 1.0],
-                        heading_alpha: [
-                            fl.heading_icrs[0] as f32,
-                            fl.heading_icrs[1] as f32,
-                            fl.heading_icrs[2] as f32,
-                            if is_focused { 1.0 } else { 0.92 },
-                        ],
-                    });
+                        let size_px = if earth_cam_dist_m < 9_500_000.0 { 7.5 } else { 5.0 };
+                        self.flight_markers_scratch.push(MarkerInstance {
+                            pos_size: [virt_p.x, virt_p.y, virt_p.z, size_px],
+                            color_kind: [rgb[0], rgb[1], rgb[2], 1.0],
+                            heading_alpha: [
+                                fl.heading_icrs[0] as f32,
+                                fl.heading_icrs[1] as f32,
+                                fl.heading_icrs[2] as f32,
+                                0.88,
+                            ],
+                        });
+                    }
                 }
-                if !markers.is_empty() {
-                    queue.write_buffer(&self.flight_vb, 0, bytemuck::cast_slice(&markers));
-                    flight_draw_count = markers.len() as u32;
+                if !self.flight_markers_scratch.is_empty() {
+                    queue.write_buffer(
+                        &self.flight_vb,
+                        0,
+                        bytemuck::cast_slice(&self.flight_markers_scratch),
+                    );
+                    flight_draw_count = self.flight_markers_scratch.len() as u32;
                 }
             }
+        }
+
+        // Pack all 6 3D PBR craft class buckets contiguously into one GPU instance buffer!
+        self.craft_packed_scratch.clear();
+        for cls in 0..6 {
+            let start = self.craft_packed_scratch.len() as u32;
+            let remaining = MAX_GPU_3D_CRAFT.saturating_sub(self.craft_packed_scratch.len());
+            let take_n = self.craft_buckets_scratch[cls].len().min(remaining);
+            self.craft_packed_scratch
+                .extend_from_slice(&self.craft_buckets_scratch[cls][..take_n]);
+            craft_ranges[cls] = (start, take_n as u32);
+        }
+        if !self.craft_packed_scratch.is_empty() {
+            queue.write_buffer(
+                &self.craft_inst_vb,
+                0,
+                bytemuck::cast_slice(&self.craft_packed_scratch),
+            );
+        }
+        let sat_3d_total: usize = craft_ranges[0..5].iter().map(|(_, c)| *c as usize).sum();
+        let air_3d_total: usize = craft_ranges[5].1 as usize;
+
+        if !self.line_verts_scratch.is_empty() {
+            queue.write_buffer(&self.line_vb, 0, bytemuck::cast_slice(&self.line_verts_scratch));
         }
 
         // Prepare per-body uniforms & evaluate CDLOD spherical quadtree patches on focused planet!
@@ -2021,6 +2376,10 @@ impl BrahmandRenderer {
                 deepest_qt_zoom = patches.iter().map(|p| p.key.z).max().unwrap_or(0);
                 if let Some(cache) = scene.tile_cache.as_deref_mut() {
                     cache.poll_completed();
+                    // Non-blocking off-thread decoded tile uploads capped strictly to <= 2 tiles/frame (< 0.4 ms)!
+                    if !scene.sync_tile_uploads {
+                        self.tile_atlas.upload_ready_budget(queue, 2);
+                    }
                     let r_virt = (r_eq * scale_factor) as f32;
                     let frame_patch_cap = MAX_GPU_PATCHES.min(128);
                     // Priority-replace worker queue with THIS frame's visible center-first tiles:
@@ -2059,21 +2418,53 @@ impl BrahmandRenderer {
                             None
                         };
 
-                        if let Some(resolved_img) = cache.resolve_with_fallback(p.key)
-                            && let Some(img_layer) = self.tile_atlas.get_or_upload(
-                                queue,
-                                resolved_img.resolved_key,
-                                &resolved_img.bytes,
-                            )
-                        {
-                            let (dem_layer, dem_uv, has_dem) = if let Some(dk) = dem_key
-                                && let Some(res_dem) = cache.resolve_with_fallback(dk)
-                                && let Some(dl) = self.tile_atlas.get_or_upload(
-                                    queue,
-                                    res_dem.resolved_key,
-                                    &res_dem.bytes,
-                                ) {
-                                (dl as f32, res_dem.uv_rect, 1.0_f32)
+                        // Resolve imagery tile strictly non-blocking in interactive mode, falling back
+                        // seamlessly to the sharpest already-uploaded GPU ancestor layer (zero hitches!)
+                        let img_resolved = if let Some(res) = cache.resolve_with_fallback(p.key) {
+                            let layer_opt = if scene.sync_tile_uploads {
+                                self.tile_atlas
+                                    .get_or_upload(queue, res.resolved_key, &res.bytes)
+                            } else {
+                                self.tile_atlas
+                                    .lookup_or_queue_decode(res.resolved_key, &res.bytes)
+                            };
+                            if let Some(layer) = layer_opt {
+                                Some((layer, res.uv_rect))
+                            } else {
+                                resolve_resident_ancestor(&mut self.tile_atlas, p.key)
+                            }
+                        } else {
+                            resolve_resident_ancestor(&mut self.tile_atlas, p.key)
+                        };
+
+                        if let Some((img_layer, img_uv)) = img_resolved {
+                            let (dem_layer, dem_uv, has_dem) = if let Some(dk) = dem_key {
+                                let dem_res = if let Some(res_dem) = cache.resolve_with_fallback(dk) {
+                                    let dl_opt = if scene.sync_tile_uploads {
+                                        self.tile_atlas.get_or_upload(
+                                            queue,
+                                            res_dem.resolved_key,
+                                            &res_dem.bytes,
+                                        )
+                                    } else {
+                                        self.tile_atlas.lookup_or_queue_decode(
+                                            res_dem.resolved_key,
+                                            &res_dem.bytes,
+                                        )
+                                    };
+                                    if let Some(dl) = dl_opt {
+                                        Some((dl, res_dem.uv_rect))
+                                    } else {
+                                        resolve_resident_ancestor(&mut self.tile_atlas, dk)
+                                    }
+                                } else {
+                                    resolve_resident_ancestor(&mut self.tile_atlas, dk)
+                                };
+                                if let Some((dl, duv)) = dem_res {
+                                    (dl as f32, duv, 1.0_f32)
+                                } else {
+                                    (0.0_f32, [0.0, 0.0, 1.0, 1.0], 0.0_f32)
+                                }
                             } else {
                                 (0.0_f32, [0.0, 0.0, 1.0, 1.0], 0.0_f32)
                             };
@@ -2087,7 +2478,7 @@ impl BrahmandRenderer {
                                         p.lon_min_deg.to_radians() as f32,
                                         p.lon_max_deg.to_radians() as f32,
                                     ],
-                                    imagery_uv: resolved_img.uv_rect,
+                                    imagery_uv: img_uv,
                                     dem_uv,
                                     atlas_params: [
                                         img_layer as f32,
@@ -2235,12 +2626,12 @@ impl BrahmandRenderer {
                 draw_calls += 1;
             }
 
-            // 2. Real DE440 orbital polylines & 3D velocity direction arrows
-            if !line_verts.is_empty() {
+            // 2. Real DE440 orbital polylines, glowing wakes/contrails & 3D velocity direction arrows
+            if !self.line_verts_scratch.is_empty() {
                 pass.set_pipeline(&self.line_pipeline);
                 pass.set_bind_group(0, &self.frame_bind_group, &[]);
                 pass.set_vertex_buffer(0, self.line_vb.slice(..));
-                pass.draw(0..(line_verts.len() as u32), 0..1);
+                pass.draw(0..(self.line_verts_scratch.len() as u32), 0..1);
                 draw_calls += 1;
             }
 
@@ -2321,7 +2712,7 @@ impl BrahmandRenderer {
                 }
             }
 
-            // 4. Saturn Translucent Cassini Rings (fine micro-ringlets + oblate planet shadow!)
+            // 4. Saturn Translucent Cassini Rings + Uranus 97.77° Sideways Icy Rings!
             if !in_interstellar
                 && let Some(sat_slot) = self.body_slots.get(&NAIF_SATURN_BARYCENTER)
             {
@@ -2333,9 +2724,35 @@ impl BrahmandRenderer {
                 pass.draw_indexed(0..self.ring_index_count, 0, 0..1);
                 draw_calls += 1;
             }
+            if !in_interstellar
+                && let Some(ura_slot) = self.body_slots.get(&NAIF_URANUS_BARYCENTER)
+            {
+                pass.set_pipeline(&self.ring_pipeline);
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_bind_group(1, &ura_slot.bind_group, &[]);
+                pass.set_vertex_buffer(0, self.uranus_ring_vb.slice(..));
+                pass.set_index_buffer(self.uranus_ring_ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.uranus_ring_index_count, 0, 0..1);
+                draw_calls += 1;
+            }
 
-            // 5. Pillar 1: Live Earth-Orbiting Satellites & Heading-Oriented Live ADS-B Flights
-            //    (rendered AFTER Earth with Reverse-Z depth test so far-side icons are cleanly occluded!)
+            // 5a. Multi-Part Lit PBR 3D Spacecraft & Commercial Airliners (6 GPU-instanced classes!)
+            if !self.craft_packed_scratch.is_empty() {
+                pass.set_pipeline(&self.craft_pipeline);
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_vertex_buffer(1, self.craft_inst_vb.slice(..));
+                for (cls, &(start, count)) in craft_ranges.iter().enumerate() {
+                    if count > 0 {
+                        let (vb, ib, idx_count) = &self.craft_meshes[cls];
+                        pass.set_vertex_buffer(0, vb.slice(..));
+                        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..*idx_count, 0, start..(start + count));
+                        draw_calls += 1;
+                    }
+                }
+            }
+
+            // 5b. Distant Background Satellite Glints & Far Aircraft Chevrons (Reverse-Z horizon occluded!)
             if sat_draw_count > 0 || flight_draw_count > 0 {
                 pass.set_pipeline(&self.marker_pipeline);
                 pass.set_bind_group(0, &self.frame_bind_group, &[]);
@@ -2354,11 +2771,11 @@ impl BrahmandRenderer {
 
         RenderStats {
             bodies_drawn: draw_order.len(),
-            orbit_vertices: line_verts.len(),
+            orbit_vertices: self.line_verts_scratch.len(),
             stars_drawn,
             asteroids_drawn,
-            satellites_drawn: sat_draw_count as usize,
-            flights_drawn: flight_draw_count as usize,
+            satellites_drawn: sat_3d_total + (sat_draw_count as usize),
+            flights_drawn: air_3d_total + (flight_draw_count as usize),
             cosmic_points_drawn: 0,
             real_textures_loaded: self.textures.loaded_real_count,
             draw_calls_total: draw_calls,
@@ -3116,6 +3533,26 @@ fn find_body_ssb(bodies: &[BodyRenderSnapshot], naif_id: i32) -> Option<DVec3> {
         .iter()
         .find(|b| b.naif_id == naif_id)
         .map(|b| grid_to_dvec3(&b.ssb_grid_position))
+}
+
+/// Walk up quadtree ancestors to find the sharpest already-uploaded GPU atlas layer (zero decode hitches!).
+fn resolve_resident_ancestor(atlas: &mut TileAtlasGpu, key: TileKey) -> Option<(u32, [f32; 4])> {
+    let mut cur = key;
+    let mut u0 = 0.0_f32;
+    let mut v0 = 0.0_f32;
+    let mut scale = 1.0_f32;
+    while let Some(parent) = cur.parent() {
+        let qx = (cur.x & 1) as f32;
+        let qy = (cur.y & 1) as f32;
+        u0 = u0 * 0.5 + qx * 0.5;
+        v0 = v0 * 0.5 + qy * 0.5;
+        scale *= 0.5;
+        if let Some(layer) = atlas.lookup_resident(parent) {
+            return Some((layer, [u0, v0, u0 + scale, v0 + scale]));
+        }
+        cur = parent;
+    }
+    None
 }
 
 fn transpose_mat4(m: &[[f64; 3]; 3]) -> Mat4 {

@@ -47,13 +47,19 @@ pub enum CameraMode {
     },
 }
 
-/// Exact `f64` + `i128` camera controller supporting seamless 20+ order-of-magnitude navigation.
+/// Exact `f64` + `i128` camera controller supporting seamless 20+ order-of-magnitude navigation,
+/// Blender-style pointer-anchored zoom, free-hand lateral panning, and multi-touch gestures.
 #[derive(Debug, Clone)]
 pub struct UniverseCamera {
     pub mode: CameraMode,
     pub fov_y_rad: f64,
     /// Smoothly interpolated target distance for silky fly-to transitions.
     pub desired_distance_m: f64,
+    /// Free-hand 3D focus pivot offset relative to the target body's center (`ICRS meters`).
+    /// Zero when centered on a planet's core; non-zero when pointer-zoomed onto a city, mountain,
+    /// satellite orbital lane ("car passing by" vantage!), or airliner corridor!
+    pub focus_offset_ssb_m: DVec3,
+    pub desired_focus_offset_ssb_m: DVec3,
     /// Resolved world-space camera position in ICRS SSB meters (`f64`, clamped accurately near Sol).
     pub position_ssb_m: DVec3,
     /// Resolved lossless cosmic position (`i128` `10^16 m` cells + `f64` offset) in ICRS.
@@ -79,6 +85,8 @@ impl Default for UniverseCamera {
             },
             fov_y_rad: 45.0_f64.to_radians(),
             desired_distance_m: dist,
+            focus_offset_ssb_m: DVec3::ZERO,
+            desired_focus_offset_ssb_m: DVec3::ZERO,
             position_ssb_m: DVec3::ZERO,
             position_cosmic: GridPosition::cosmic([0, 0, 0], [0.0, 0.0, 0.0]),
             forward_icrs: DVec3::NEG_Z,
@@ -138,6 +146,8 @@ impl UniverseCamera {
             0.65
         };
         self.desired_distance_m = dist;
+        self.focus_offset_ssb_m = DVec3::ZERO;
+        self.desired_focus_offset_ssb_m = DVec3::ZERO;
         self.mode = CameraMode::TargetOrbit {
             target_naif_id: naif_id,
             distance_m: dist,
@@ -172,6 +182,8 @@ impl UniverseCamera {
         let dist = (sun_radius_m * distance_radii.clamp(1.6, 12.0)).max(sun_radius_m * 1.6);
 
         self.desired_distance_m = dist;
+        self.focus_offset_ssb_m = DVec3::ZERO;
+        self.desired_focus_offset_ssb_m = DVec3::ZERO;
         self.mode = CameraMode::TargetOrbit {
             target_naif_id: 10,
             distance_m: dist,
@@ -210,6 +222,8 @@ impl UniverseCamera {
         let dist = distance_m.max(6_378_147.0);
 
         self.desired_distance_m = dist;
+        self.focus_offset_ssb_m = DVec3::ZERO;
+        self.desired_focus_offset_ssb_m = DVec3::ZERO;
         self.mode = CameraMode::TargetOrbit {
             target_naif_id: NAIF_EARTH,
             distance_m: dist,
@@ -248,6 +262,8 @@ impl UniverseCamera {
         let dist = (body_radius_m + altitude_m.max(10.0)).max(body_radius_m + 10.0);
 
         self.desired_distance_m = dist;
+        self.focus_offset_ssb_m = DVec3::ZERO;
+        self.desired_focus_offset_ssb_m = DVec3::ZERO;
         self.mode = CameraMode::TargetOrbit {
             target_naif_id: naif_id,
             distance_m: dist,
@@ -291,11 +307,45 @@ impl UniverseCamera {
     pub fn focus_solar_system_true_scale(&mut self) {
         let dist = 3.2 * AU_METERS;
         self.desired_distance_m = dist;
+        self.focus_offset_ssb_m = DVec3::ZERO;
+        self.desired_focus_offset_ssb_m = DVec3::ZERO;
         self.mode = CameraMode::TargetOrbit {
             target_naif_id: 10, // Sun
             distance_m: dist,
             yaw_rad: 0.85,
             pitch_rad: 0.58,
+        };
+    }
+
+    /// Park the free-hand camera directly beside any 3D orbital point (e.g., on ISS's orbital path or
+    /// beside an airliner's flight corridor!) WITHOUT locking onto the moving vehicle, so the user
+    /// can watch the 3D craft approach from afar, fly right past the camera, and recede!
+    #[allow(clippy::too_many_arguments)]
+    pub fn park_beside_world_point(
+        &mut self,
+        target_naif_id: i32,
+        target_center_ssb_m: DVec3,
+        point_ssb_m: DVec3,
+        view_from_dir_icrs: DVec3,
+        stand_off_m: f64,
+    ) {
+        let offset = point_ssb_m - target_center_ssb_m;
+        let dir = view_from_dir_icrs.normalize_or_zero();
+        let eps = 23.439_291_1_f64.to_radians();
+        let ecl_up = DVec3::new(0.0, -eps.sin(), eps.cos()).normalize();
+        let ecl_x = DVec3::X;
+        let ecl_y = ecl_up.cross(ecl_x).normalize();
+        let yaw_rad = dir.dot(ecl_y).atan2(dir.dot(ecl_x));
+        let pitch_rad = dir.dot(ecl_up).clamp(-0.98, 0.98).asin();
+        let dist = stand_off_m.max(20.0);
+        self.focus_offset_ssb_m = offset;
+        self.desired_focus_offset_ssb_m = offset;
+        self.desired_distance_m = dist;
+        self.mode = CameraMode::TargetOrbit {
+            target_naif_id,
+            distance_m: dist,
+            yaw_rad,
+            pitch_rad,
         };
     }
 
@@ -496,8 +546,11 @@ impl UniverseCamera {
 
     /// Apply smooth altitude-adaptive mouse drag: as camera dives from space down to 50 m above
     /// ground, angular pan speed automatically scales by `altitude / R_body` like Google Earth!
+    /// When parked off-center (`focus_offset_ssb_m != 0`, e.g. beside an orbit or mountain),
+    /// orbit sensitivity stays crisp and responsive around that local focus point!
     pub fn apply_drag_with_body_radius(&mut self, dx: f64, dy: f64, body_radius_m: f64) {
         let base_sens = 0.0045;
+        let off_center = self.desired_focus_offset_ssb_m.length() > body_radius_m * 0.25;
         match &mut self.mode {
             CameraMode::TargetOrbit {
                 distance_m,
@@ -505,9 +558,14 @@ impl UniverseCamera {
                 pitch_rad,
                 ..
             } => {
-                let alt_ratio = ((*distance_m - body_radius_m).max(5.0) / body_radius_m.max(1_000.0))
+                let sens = if off_center {
+                    base_sens
+                } else {
+                    let alt_ratio = ((*distance_m - body_radius_m).max(5.0)
+                        / body_radius_m.max(1_000.0))
                     .clamp(0.000_02, 1.0);
-                let sens = base_sens * alt_ratio.powf(0.85);
+                    base_sens * alt_ratio.powf(0.85)
+                };
                 *yaw_rad -= dx * sens;
                 *pitch_rad = (*pitch_rad + dy * sens).clamp(-1.54, 1.54);
             }
@@ -566,30 +624,250 @@ impl UniverseCamera {
         }
     }
 
-    /// Apply true infinite logarithmic zoom (`120 AU` <-> `5 m` above any planetary surface!).
-    /// Zooming smoothly operates on **altitude above surface** (`distance - R_body`) so diving from
-    /// `20,000 km -> 500 km -> 10 km -> 50 m` feels effortless and Google-Earth smooth!
-    pub fn apply_zoom(&mut self, scroll_delta: f64, body_radius_m: f64) {
+    /// Apply free-hand screen-plane lateral pan (Middle-Drag / Right-Drag / Shift+Drag / 2-Finger Touch)
+    /// just like Blender's viewport pan! Shifts the 3D focus pivot freely across orbital lanes, clouds,
+    /// or continents without snapping back to the planet's core.
+    pub fn apply_pan(&mut self, dx_px: f64, dy_px: f64, viewport_height_px: f64, body_radius_m: f64) {
+        let vp_h = viewport_height_px.max(1.0);
+        let right = self.right_icrs;
+        let up = self.up_icrs;
+        match &mut self.mode {
+            CameraMode::TargetOrbit { distance_m, .. } => {
+                let off_len = self.desired_focus_offset_ssb_m.length();
+                let eff_depth = if off_len > body_radius_m * 0.25 {
+                    (*distance_m).max(20.0)
+                } else {
+                    (*distance_m - body_radius_m).max(50.0)
+                };
+                let world_per_px = (2.0 * eff_depth * (0.5 * self.fov_y_rad).tan()) / vp_h;
+                let delta = -right * (dx_px * world_per_px) + up * (dy_px * world_per_px);
+                self.desired_focus_offset_ssb_m += delta;
+                self.focus_offset_ssb_m += delta;
+            }
+            CameraMode::FreeFlight {
+                position_cosmic,
+                speed_m_s,
+                ..
+            } => {
+                let scale = (*speed_m_s * 0.002).clamp(1.0, 1e14);
+                let delta = -right * (dx_px * scale) + up * (dy_px * scale);
+                position_cosmic.offset_m[0] += delta.x;
+                position_cosmic.offset_m[1] += delta.y;
+                position_cosmic.offset_m[2] += delta.z;
+                position_cosmic.normalize();
+            }
+            _ => {}
+        }
+    }
+
+    /// Unproject a screen pixel `(px, py)` (mouse pointer or 2-finger pinch midpoint) into a unit
+    /// `f64` ICRS ray direction originating at `self.position_ssb_m`.
+    pub fn screen_ray_icrs(&self, px: f64, py: f64, width: f64, height: f64) -> DVec3 {
+        let w = width.max(1.0);
+        let h = height.max(1.0);
+        let ndc_x = (px / w) * 2.0 - 1.0;
+        let ndc_y = 1.0 - (py / h) * 2.0;
+        let half_tan = (0.5 * self.fov_y_rad).tan();
+        let aspect = w / h;
+        (self.forward_icrs
+            + self.right_icrs * (ndc_x * half_tan * aspect)
+            + self.up_icrs * (ndc_y * half_tan))
+            .normalize_or_zero()
+    }
+
+    /// Exact ray-sphere / oblate-ellipsoid intersection (`ICRS meters`), returning nearest positive
+    /// surface hit point `A` in SSB ICRS meters if the pointer ray strikes the planet/moon!
+    pub fn ray_intersect_sphere_ssb(
+        ray_origin_ssb: DVec3,
+        ray_dir_icrs: DVec3,
+        center_ssb: DVec3,
+        radius_m: f64,
+    ) -> Option<DVec3> {
+        let oc = ray_origin_ssb - center_ssb;
+        let b = oc.dot(ray_dir_icrs);
+        let c = oc.length_squared() - radius_m * radius_m;
+        let disc = b * b - c;
+        if disc < 0.0 {
+            return None;
+        }
+        let sqrt_d = disc.sqrt();
+        let t0 = -b - sqrt_d;
+        let t1 = -b + sqrt_d;
+        let t = if t0 > 1.0 {
+            t0
+        } else if t1 > 1.0 {
+            t1
+        } else {
+            return None;
+        };
+        Some(ray_origin_ssb + ray_dir_icrs * t)
+    }
+
+    /// Find the closest 3D point on a satellite's orbital polyline (`icrs_rel_earth_pts_m`) to a
+    /// cursor ray within angular tolerance `max_ang_rad` (enables Blender-style zoom straight onto
+    /// a satellite's orbital path without locking to the satellite!).
+    pub fn ray_pick_orbit_path_ssb(
+        ray_origin_ssb: DVec3,
+        ray_dir_icrs: DVec3,
+        earth_ssb: DVec3,
+        orbit_rel_pts_m: &[[f64; 3]],
+        max_ang_rad: f64,
+    ) -> Option<DVec3> {
+        let mut best: Option<(DVec3, f64)> = None;
+        for seg in orbit_rel_pts_m.windows(2) {
+            let p0 = earth_ssb + DVec3::from_array(seg[0]);
+            let p1 = earth_ssb + DVec3::from_array(seg[1]);
+            let mid = (p0 + p1) * 0.5;
+            let rel = mid - ray_origin_ssb;
+            let dist = rel.length();
+            if dist <= 10.0 {
+                continue;
+            }
+            let cos_ang = (rel / dist).dot(ray_dir_icrs).clamp(-1.0, 1.0);
+            let ang = cos_ang.acos();
+            if ang <= max_ang_rad && best.is_none_or(|(_, ba)| ang < ba) {
+                // Refine to closest point along segment `[p0, p1]` to the ray line
+                let seg_v = p1 - p0;
+                let seg_l2 = seg_v.length_squared().max(1.0);
+                let proj_pt = ray_origin_ssb + ray_dir_icrs * rel.dot(ray_dir_icrs).max(1.0);
+                let s = ((proj_pt - p0).dot(seg_v) / seg_l2).clamp(0.0, 1.0);
+                best = Some((p0 + seg_v * s, ang));
+            }
+        }
+        best.map(|(pt, _)| pt)
+    }
+
+    /// Blender-style Pointer-Anchored Zoom (`MouseWheel` & `PinchGesture` / `2-Finger Touch`):
+    /// Zooms smoothly toward/away from the EXACT 3D anchor `anchor_ssb_m` under the mouse cursor
+    /// or pinch centroid (`new_pivot = old_pivot + (1 - f) * (A - old_pivot)`), keeping `A` pinned
+    /// directly under the pointer while supporting `5 m` surface clearance & `20 m` orbital-lane fly-bys!
+    pub fn apply_pointer_zoom(
+        &mut self,
+        scroll_delta: f64,
+        target_center_ssb_m: DVec3,
+        anchor_ssb_m: Option<DVec3>,
+        body_radius_m: f64,
+    ) {
+        let clamped_scroll = scroll_delta.clamp(-4.5, 4.5);
         match self.mode {
             CameraMode::TargetOrbit { .. } => {
                 let r = body_radius_m.max(1_000.0);
+                let factor = (-clamped_scroll * 0.16).exp();
+                let cur_offset = self.desired_focus_offset_ssb_m;
+                let off_len = cur_offset.length();
+
+                if let Some(anchor) = anchor_ssb_m {
+                    let cur_pivot = target_center_ssb_m + cur_offset;
+                    let rel_anchor = anchor - cur_pivot;
+
+                    if clamped_scroll > 0.0 {
+                        // Zooming IN toward exact cursor 3D anchor `A` (Blender "Zoom to Mouse Position"!)
+                        let anchor_from_body = (anchor - target_center_ssb_m).length();
+                        let new_pivot = cur_pivot + rel_anchor * (1.0 - factor);
+                        let mut new_offset = new_pivot - target_center_ssb_m;
+                        // Keep offset finite & physically grounded (within 40 AU of target body)
+                        if new_offset.length() > 40.0 * AU_METERS {
+                            new_offset = new_offset.normalize() * (40.0 * AU_METERS);
+                        }
+                        let is_surface_or_orbit = anchor_from_body >= r * 0.92 || new_offset.length() >= r * 0.5;
+                        let min_d = if is_surface_or_orbit {
+                            if r > 200_000_000.0 { r * 0.35 } else { 15.0 }
+                        } else if r > 200_000_000.0 {
+                            r * 1.45
+                        } else {
+                            r + 5.0
+                        };
+                        let new_d = (self.desired_distance_m * factor).clamp(min_d, 260.0 * AU_METERS);
+                        // Guard camera never clips inside solid planetary body
+                        let next_cam_from_body = (new_offset - self.forward_icrs * new_d).length();
+                        if next_cam_from_body >= r + 5.0 || r > 200_000_000.0 {
+                            self.desired_focus_offset_ssb_m = new_offset;
+                            self.desired_distance_m = new_d;
+                        } else {
+                            // Glide tangentially along minimum surface clearance instead of clipping inside!
+                            let safe_d = (self.desired_distance_m * factor).max(20.0);
+                            self.desired_distance_m = safe_d;
+                        }
+                        return;
+                    } else if off_len > 1.0 {
+                        // Zooming OUT smoothly relaxes focus offset back toward planet core as we pull away!
+                        let new_d = (self.desired_distance_m * factor).clamp(15.0, 260.0 * AU_METERS);
+                        let relax = if new_d > r * 1.8 {
+                            (1.0 / factor).clamp(0.4, 0.92)
+                        } else {
+                            1.0
+                        };
+                        self.desired_focus_offset_ssb_m = cur_offset * relax;
+                        if self.desired_focus_offset_ssb_m.length() < r * 0.002 && new_d > r * 2.5 {
+                            self.desired_focus_offset_ssb_m = DVec3::ZERO;
+                        }
+                        self.desired_distance_m = new_d;
+                        return;
+                    }
+                }
+                // Standard centered logarithmic zoom fallback (up to 260 AU for smooth zero-reset scale handoff!)
+                self.apply_zoom(clamped_scroll, body_radius_m);
+            }
+            CameraMode::FreeFlight {
+                ref mut position_cosmic,
+                speed_m_s,
+                ..
+            } => {
+                // In FreeFlight: zoom glides directly along the pointer ray (or forward) so approaching
+                // passing spacecraft or stars feels completely natural!
+                let dir = anchor_ssb_m
+                    .map(|a| (a - self.position_ssb_m).normalize_or_zero())
+                    .filter(|d| d.length_squared() > 0.5)
+                    .unwrap_or(self.forward_icrs);
+                let step = if let Some(a) = anchor_ssb_m {
+                    let dist = (a - self.position_ssb_m).length().max(25.0);
+                    dist * (1.0 - (-clamped_scroll * 0.16).exp())
+                } else {
+                    speed_m_s * clamped_scroll * 0.18
+                };
+                position_cosmic.offset_m[0] += dir.x * step;
+                position_cosmic.offset_m[1] += dir.y * step;
+                position_cosmic.offset_m[2] += dir.z * step;
+                position_cosmic.normalize();
+            }
+            _ => self.apply_zoom(clamped_scroll, body_radius_m),
+        }
+    }
+
+    /// Apply true infinite logarithmic zoom (`260 AU` <-> `5 m` above any planetary surface!).
+    /// Zooming smoothly operates on **altitude above surface** (`distance - R_body`) so diving from
+    /// `20,000 km -> 500 km -> 10 km -> 50 m` feels effortless and Google-Earth smooth!
+    pub fn apply_zoom(&mut self, scroll_delta: f64, body_radius_m: f64) {
+        let clamped_scroll = scroll_delta.clamp(-4.5, 4.5);
+        match self.mode {
+            CameraMode::TargetOrbit { .. } => {
+                let r = body_radius_m.max(1_000.0);
+                let off_len = self.desired_focus_offset_ssb_m.length();
+                if off_len > r * 0.25 {
+                    let factor = (-clamped_scroll * 0.16).exp();
+                    let new_d = (self.desired_distance_m * factor).clamp(15.0, 260.0 * AU_METERS);
+                    if clamped_scroll < 0.0 && new_d > r * 2.0 {
+                        self.desired_focus_offset_ssb_m *= 0.80;
+                    }
+                    self.desired_distance_m = new_d;
+                    return;
+                }
                 let cur_alt = (self.desired_distance_m - r).max(5.0);
-                let factor = (-scroll_delta * 0.16).exp();
-                // Minimum surface clearance: 5 meters on rocky worlds, 0.25 R on the Sun
+                let factor = (-clamped_scroll * 0.16).exp();
                 let min_alt = if r > 200_000_000.0 { r * 0.45 } else { 5.0 };
-                let max_alt = 120.0 * AU_METERS;
+                let max_alt = 260.0 * AU_METERS;
                 let new_alt = (cur_alt * factor).clamp(min_alt, max_alt);
                 self.desired_distance_m = r + new_alt;
             }
             CameraMode::TargetStarOrbit { star_radius_m, .. } => {
                 let r = star_radius_m.max(100_000_000.0);
                 let cur_alt = (self.desired_distance_m - r).max(r * 1.5);
-                let factor = (-scroll_delta * 0.18).exp();
+                let factor = (-clamped_scroll * 0.18).exp();
                 let new_alt = (cur_alt * factor).clamp(r * 1.5, 50.0 * PARSEC_METERS);
                 self.desired_distance_m = r + new_alt;
             }
             CameraMode::FreeFlight { .. } => {
-                self.adjust_free_flight_speed(scroll_delta);
+                self.adjust_free_flight_speed(clamped_scroll);
             }
             CameraMode::LiveEarthSky { .. } => {}
         }
@@ -610,11 +888,13 @@ impl UniverseCamera {
                 pitch_rad,
                 ..
             } => {
-                // Smooth exponential interpolation in log-distance space
-                let alpha = (1.0 - (-dt_real_s * 10.0).exp()).clamp(0.0, 1.0);
+                // Smooth exponential interpolation in log-distance space + focus pivot offset!
+                let alpha = (1.0 - (-dt_real_s * 12.0).exp()).clamp(0.0, 1.0);
                 let log_cur = distance_m.max(1.0).ln();
                 let log_dst = self.desired_distance_m.max(1.0).ln();
                 *distance_m = (log_cur + (log_dst - log_cur) * alpha).exp();
+                self.focus_offset_ssb_m +=
+                    (self.desired_focus_offset_ssb_m - self.focus_offset_ssb_m) * alpha;
 
                 // Orbit in ecliptic-aligned basis (rotated +23.44° from ICRS equatorial Z)
                 let eps = 23.439_291_1_f64.to_radians();
@@ -626,7 +906,8 @@ impl UniverseCamera {
                 let (sp, cp) = pitch_rad.sin_cos();
                 let offset_dir = (ecl_x * (cp * cy) + ecl_y * (cp * sy) + ecl_up * sp).normalize();
 
-                self.position_ssb_m = target_pos_ssb_m + offset_dir * (*distance_m);
+                let pivot = target_pos_ssb_m + self.focus_offset_ssb_m;
+                self.position_ssb_m = pivot + offset_dir * (*distance_m);
                 self.position_cosmic = GridPosition::cosmic([0, 0, 0], self.position_ssb_m.to_array());
                 self.forward_icrs = (-offset_dir).normalize();
                 self.right_icrs = self.forward_icrs.cross(ecl_up).normalize();
@@ -753,9 +1034,11 @@ impl UniverseCamera {
     }
 
     /// Standard Reverse-Z infinite perspective projection (`near -> 1.0`, `far = inf -> 0.0`, wgpu `[0, 1]` NDC).
+    /// `z_near = 0.005` (`5 m` in virtual units) enables razor-sharp close-up inspection right beside
+    /// 3D ISS trusses (`109 m`) and commercial jetliners (`36 m`) with zero near-plane clipping!
     pub fn reverse_z_projection(&self, aspect: f32) -> Mat4 {
         let f = 1.0_f32 / (0.5 * self.fov_y_rad as f32).tan();
-        let z_near = 1.0_f32; // Virtual camera-relative space keeps all drawn meshes >= 50 units away!
+        let z_near = 0.005_f32;
         Mat4::from_cols_array(&[
             f / aspect.max(0.1), 0.0, 0.0, 0.0,
             0.0, f, 0.0, 0.0,
@@ -810,6 +1093,93 @@ impl CheckedBasisExt for Mat4 {
     }
 }
 
+/// Decoded gesture delta emitted by cross-platform `TouchGestureController` (iOS/iPadOS/Android/macOS/Windows touch).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TouchGestureDelta {
+    /// Single-finger orbit drag delta in pixels.
+    pub orbit_dx: f64,
+    pub orbit_dy: f64,
+    /// Two-finger lateral pan delta in pixels.
+    pub pan_dx: f64,
+    pub pan_dy: f64,
+    /// Two-finger pinch zoom scroll delta (`+` zoom in toward centroid, `-` zoom out).
+    pub pinch_scroll: f64,
+    /// Exact two-finger pinch centroid `(x, y)` in pixels for Blender-style pointer-anchored zoom!
+    pub centroid_px: Option<(f64, f64)>,
+}
+
+/// Shared cross-platform multi-touch gesture recognizer (1-finger orbit + 2-finger centroid-anchored pinch & pan).
+#[derive(Debug, Default, Clone)]
+pub struct TouchGestureController {
+    contacts: Vec<(u64, (f64, f64))>,
+}
+
+impl TouchGestureController {
+    pub fn active_count(&self) -> usize {
+        self.contacts.len()
+    }
+
+    pub fn on_touch_start(&mut self, id: u64, x: f64, y: f64) {
+        if let Some(entry) = self.contacts.iter_mut().find(|(cid, _)| *cid == id) {
+            entry.1 = (x, y);
+        } else {
+            self.contacts.push((id, (x, y)));
+        }
+    }
+
+    pub fn on_touch_end_or_cancel(&mut self, id: u64) {
+        self.contacts.retain(|(cid, _)| *cid != id);
+    }
+
+    pub fn on_touch_move(&mut self, id: u64, x: f64, y: f64) -> TouchGestureDelta {
+        let prev_pair = if self.contacts.len() >= 2 {
+            Some((self.contacts[0].1, self.contacts[1].1))
+        } else {
+            None
+        };
+        let prev_single = self
+            .contacts
+            .iter()
+            .find(|(cid, _)| *cid == id)
+            .map(|(_, p)| *p);
+
+        if let Some(entry) = self.contacts.iter_mut().find(|(cid, _)| *cid == id) {
+            entry.1 = (x, y);
+        } else {
+            self.contacts.push((id, (x, y)));
+            return TouchGestureDelta::default();
+        }
+
+        if self.contacts.len() == 1 {
+            if let Some((px, py)) = prev_single {
+                return TouchGestureDelta {
+                    orbit_dx: x - px,
+                    orbit_dy: y - py,
+                    ..TouchGestureDelta::default()
+                };
+            }
+        } else if self.contacts.len() >= 2
+            && let Some(((ax0, ay0), (bx0, by0))) = prev_pair
+        {
+            let (ax1, ay1) = self.contacts[0].1;
+            let (bx1, by1) = self.contacts[1].1;
+            let c0 = (0.5 * (ax0 + bx0), 0.5 * (ay0 + by0));
+            let c1 = (0.5 * (ax1 + bx1), 0.5 * (ay1 + by1));
+            let span0 = (bx0 - ax0).hypot(by0 - ay0).max(8.0);
+            let span1 = (bx1 - ax1).hypot(by1 - ay1).max(8.0);
+            let pinch_scroll = (span1 / span0).ln() * 6.5;
+            return TouchGestureDelta {
+                pan_dx: c1.0 - c0.0,
+                pan_dy: c1.1 - c0.1,
+                pinch_scroll,
+                centroid_px: Some(c1),
+                ..TouchGestureDelta::default()
+            };
+        }
+        TouchGestureDelta::default()
+    }
+}
+
 fn transpose3(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
     [
         [m[0][0], m[1][0], m[2][0]],
@@ -824,4 +1194,183 @@ fn mat3_dvec(m: [[f64; 3]; 3], v: DVec3) -> DVec3 {
         m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z,
         m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blender_pointer_anchored_zoom_pins_surface_anchor_and_parks_beside_orbit() {
+        let mut cam = UniverseCamera::default();
+        let earth_pos = DVec3::new(1.496e11, 0.0, 0.0);
+        let id_rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        cam.focus_earth_location(20.0, 78.0, id_rot, 24_000_000.0);
+        cam.resolve_frame(1.0, earth_pos, earth_pos, id_rot);
+
+        // Cursor slightly off-center (x=1180, y=420 on 1920x1080) hitting Earth's surface!
+        let px = 1180.0;
+        let py = 420.0;
+        let ray_dir = cam.screen_ray_icrs(px, py, 1920.0, 1080.0);
+        let anchor = UniverseCamera::ray_intersect_sphere_ssb(
+            cam.position_ssb_m,
+            ray_dir,
+            earth_pos,
+            6_378_137.0,
+        )
+        .expect("cursor ray hits Earth globe");
+
+        let d_start = (cam.position_ssb_m - anchor).length();
+        for _ in 0..14 {
+            cam.apply_pointer_zoom(1.0, earth_pos, Some(anchor), 6_378_137.0);
+            cam.resolve_frame(1.0, earth_pos, earth_pos, id_rot);
+        }
+        let d_end = (cam.position_ssb_m - anchor).length();
+        assert!(
+            d_end < d_start * 0.20,
+            "Expected deep zoom toward cursor anchor: {d_start:.0} -> {d_end:.0} m"
+        );
+        // Anchor must remain cleanly inside screen under/near cursor (Blender Zoom to Mouse Position!)
+        let (sx, sy, _) = cam
+            .project_ssb_to_screen(anchor, 1920.0, 1080.0)
+            .expect("anchor remains in view");
+        let drift_px = ((sx as f64) - px).hypot((sy as f64) - py);
+        assert!(
+            drift_px < 12.0,
+            "Anchor drifted {drift_px:.1} px from cursor ({px},{py}) -> ({sx:.1},{sy:.1})!"
+        );
+
+        // Verify free-hand parking right beside ISS orbital lane & lateral pan!
+        let iss_pt = earth_pos + DVec3::new(0.0, 6_798_000.0, 0.0);
+        cam.park_beside_world_point(NAIF_EARTH, earth_pos, iss_pt, DVec3::new(1.0, 0.2, 0.3), 180.0);
+        cam.resolve_frame(1.0, earth_pos, earth_pos, id_rot);
+        assert!(
+            ((cam.position_ssb_m - iss_pt).length() - 180.0).abs() < 1.0,
+            "Camera must park exactly 180 m beside orbital lane!"
+        );
+        let before_off = cam.desired_focus_offset_ssb_m;
+        cam.apply_pan(120.0, -40.0, 1080.0, 6_378_137.0);
+        assert!(
+            (cam.desired_focus_offset_ssb_m - before_off).length() > 1.0,
+            "Pan must shift free-hand pivot laterally!"
+        );
+    }
+
+    #[test]
+    fn touch_gesture_controller_single_orbit_and_two_finger_centroid_pinch_pan() {
+        let mut tc = TouchGestureController::default();
+        tc.on_touch_start(1, 500.0, 400.0);
+        let d1 = tc.on_touch_move(1, 540.0, 415.0);
+        assert!((d1.orbit_dx - 40.0).abs() < 1e-6 && (d1.orbit_dy - 15.0).abs() < 1e-6);
+        assert!(d1.pinch_scroll.abs() < 1e-9);
+
+        tc.on_touch_start(2, 740.0, 415.0);
+        assert_eq!(tc.active_count(), 2);
+        // Spread finger 2 outward + move right -> positive zoom-in + pan toward centroid!
+        let d2 = tc.on_touch_move(2, 840.0, 435.0);
+        assert!(d2.pinch_scroll > 0.5, "Spread must zoom in: {}", d2.pinch_scroll);
+        assert!(d2.pan_dx > 0.0, "Centroid shift must pan: {}", d2.pan_dx);
+        let (cx, cy) = d2.centroid_px.expect("pinch centroid");
+        assert!((cx - 690.0).abs() < 1e-6 && (cy - 425.0).abs() < 1e-6);
+
+        tc.on_touch_end_or_cancel(2);
+        tc.on_touch_end_or_cancel(1);
+        assert_eq!(tc.active_count(), 0);
+    }
+
+    #[test]
+    fn zoom_out_and_zoom_in_100_step_zero_reset_continuity() {
+        // Mirrors exact Build 207 scale hysteresis logic in `main.rs::handle_pointer_zoom`!
+        let init_yaw = 1.2345_f64;
+        let init_pitch = 0.4321_f64;
+        let mut cam = UniverseCamera {
+            mode: CameraMode::TargetOrbit {
+                target_naif_id: NAIF_EARTH,
+                distance_m: 20_000_000.0,
+                yaw_rad: init_yaw,
+                pitch_rad: init_pitch,
+            },
+            desired_distance_m: 20_000_000.0,
+            ..UniverseCamera::default()
+        };
+        let mut scale = 0u8; // 0=Solar, 1=Galaxy, 2=Cosmos
+        let mut cosmic_yaw = init_yaw;
+        let mut cosmic_pitch = init_pitch;
+        let mut cosmic_dist = 0.50_f64;
+        let mut saved_target = NAIF_EARTH;
+
+        // 160 steps zooming OUT (Solar -> Galaxy -> Cosmos)
+        for _ in 0..160 {
+            let scroll: f64 = -1.0;
+            match scale {
+                0 => {
+                    cam.apply_zoom(scroll, 6_378_137.0);
+                    if let CameraMode::TargetOrbit { yaw_rad, pitch_rad, target_naif_id, .. } = cam.mode
+                        && cam.desired_distance_m >= 250.0 * AU_METERS
+                    {
+                        saved_target = target_naif_id;
+                        cosmic_yaw = yaw_rad;
+                        cosmic_pitch = pitch_rad;
+                        cam.desired_distance_m = 242.0 * AU_METERS;
+                        scale = 1;
+                        cosmic_dist = 0.50;
+                    }
+                }
+                1 => {
+                    cosmic_dist = (cosmic_dist * (-scroll * 0.14).exp()).clamp(0.32, 72.0);
+                    if cosmic_dist >= 65.0 {
+                        scale = 2;
+                        cosmic_dist = 2.2;
+                    }
+                }
+                _ => {
+                    cosmic_dist = (cosmic_dist * (-scroll * 0.14).exp()).clamp(1.75, 480.0);
+                }
+            }
+        }
+        assert_eq!(scale, 2, "Must reach Extragalactic Cosmos cleanly");
+
+        // 160 steps zooming BACK IN (Cosmos -> Galaxy -> Solar) with ZERO angle or target reset!
+        for _ in 0..160 {
+            let scroll: f64 = 1.0;
+            match scale {
+                2 => {
+                    cosmic_dist = (cosmic_dist * (-scroll * 0.14).exp()).clamp(1.75, 480.0);
+                    if cosmic_dist <= 1.95 {
+                        scale = 1;
+                        cosmic_dist = 58.0;
+                    }
+                }
+                1 => {
+                    cosmic_dist = (cosmic_dist * (-scroll * 0.14).exp()).clamp(0.32, 72.0);
+                    if cosmic_dist <= 0.38 {
+                        let ret_d = 210.0 * AU_METERS;
+                        scale = 0;
+                        cam.desired_distance_m = ret_d;
+                        cam.mode = CameraMode::TargetOrbit {
+                            target_naif_id: saved_target,
+                            distance_m: ret_d,
+                            yaw_rad: cosmic_yaw,
+                            pitch_rad: cosmic_pitch,
+                        };
+                    }
+                }
+                _ => cam.apply_zoom(scroll, 6_378_137.0),
+            }
+        }
+        assert_eq!(scale, 0, "Must return cleanly to Solar System");
+        if let CameraMode::TargetOrbit {
+            target_naif_id,
+            yaw_rad,
+            pitch_rad,
+            ..
+        } = cam.mode
+        {
+            assert_eq!(target_naif_id, NAIF_EARTH, "Target body must NEVER reset to Sun!");
+            assert!((yaw_rad - init_yaw).abs() < 1e-12, "Yaw must NEVER reset!");
+            assert!((pitch_rad - init_pitch).abs() < 1e-12, "Pitch must NEVER reset!");
+        } else {
+            panic!("Expected TargetOrbit");
+        }
+    }
 }

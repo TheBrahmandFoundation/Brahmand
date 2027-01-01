@@ -964,10 +964,30 @@ fn ring_vs(in: PlanetVsIn) -> PlanetVsOut {
 
 @fragment
 fn ring_fs(in: PlanetVsOut) -> @location(0) vec4<f32> {
-    let sample_rgba = textureSample(ring_tex, linear_sampler, vec2<f32>(in.uv.x, 0.5));
-    // High-frequency Cassini/Encke optical-depth fine icy ringlets for crisp close-up inspection!
-    let ringlet = 0.88 + 0.12 * sin(in.uv.x * 260.0) * cos(in.uv.x * 117.0);
-    let alpha = sample_rgba.a * (0.90 + 0.10 * ringlet);
+    let is_uranus = body.sun_dir_kind.w < 3.0;
+    var base_rgb: vec3<f32>;
+    var alpha: f32;
+    if (is_uranus) {
+        // Authentic narrow dark-icy Uranian ring system (6, 5, 4, alpha, beta, eta, gamma, delta, epsilon)
+        // locked strictly to Uranus's 97.77° sideways equatorial plane (`u = 0 -> 1.635 R_U`, `u = 1 -> 2.005 R_U`)!
+        let u = in.uv.x;
+        let r_eps = smoothstep(0.032, 0.008, abs(u - 0.91)) * 0.72;
+        let r_del = smoothstep(0.016, 0.004, abs(u - 0.69)) * 0.44;
+        let r_gam = smoothstep(0.014, 0.004, abs(u - 0.60)) * 0.40;
+        let r_eta = smoothstep(0.016, 0.004, abs(u - 0.54)) * 0.32;
+        let r_bet = smoothstep(0.016, 0.004, abs(u - 0.42)) * 0.38;
+        let r_alp = smoothstep(0.015, 0.004, abs(u - 0.34)) * 0.38;
+        let r_456 = smoothstep(0.018, 0.005, abs(u - 0.14)) * 0.28 + smoothstep(0.014, 0.004, abs(u - 0.06)) * 0.24;
+        let dust_sheet = 0.055 * smoothstep(0.0, 0.15, u) * (1.0 - smoothstep(0.92, 1.0, u));
+        alpha = clamp(r_eps + r_del + r_gam + r_eta + r_bet + r_alp + r_456 + dust_sheet, 0.0, 0.85);
+        base_rgb = mix(vec3<f32>(0.42, 0.64, 0.74), vec3<f32>(0.76, 0.88, 0.95), r_eps);
+    } else {
+        let sample_rgba = textureSample(ring_tex, linear_sampler, vec2<f32>(in.uv.x, 0.5));
+        // High-frequency Cassini/Encke optical-depth fine icy ringlets for crisp close-up inspection!
+        let ringlet = 0.88 + 0.12 * sin(in.uv.x * 260.0) * cos(in.uv.x * 117.0);
+        alpha = sample_rgba.a * (0.90 + 0.10 * ringlet);
+        base_rgb = sample_rgba.rgb * ringlet;
+    }
     if (alpha < 0.015) {
         discard;
     }
@@ -994,7 +1014,7 @@ fn ring_fs(in: PlanetVsOut) -> @location(0) vec4<f32> {
 
     let cos_theta = dot(v, l);
     let phase = 0.78 + 0.22 * (0.5 + 0.5 * cos_theta);
-    let col = sample_rgba.rgb * ringlet * phase * (0.04 + 1.40 * shadow);
+    let col = base_rgb * phase * (0.04 + 1.40 * shadow);
 
     return vec4<f32>(aces_tonemap(col), clamp(alpha * 0.94, 0.0, 0.98));
 }
@@ -1290,4 +1310,127 @@ fn marker_fs(in: MarkerVsOut) -> @location(0) vec4<f32> {
         let col = mix(in.color.rgb, vec3<f32>(1.0, 1.0, 1.0), core * 0.45);
         return vec4<f32>(col, alpha);
     }
+}
+
+// =========================================================================
+// PASS 8: GPU-INSTANCED MULTI-PART LIT PBR 3D SPACECRAFT & COMMERCIAL AIRLINERS
+// =========================================================================
+struct CraftVertIn {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) mat_uv: vec4<f32>,
+};
+
+struct CraftInstIn {
+    @location(3) pos_scale: vec4<f32>,
+    @location(4) forward_focus: vec4<f32>,
+    @location(5) up_sunlit: vec4<f32>,
+    @location(6) tint_phase: vec4<f32>,
+};
+
+struct CraftVsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) world_rel_pos: vec3<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) mat_uv: vec4<f32>,
+    @location(3) tint_sunlit: vec4<f32>,
+    @location(4) focus_phase: vec2<f32>,
+};
+
+@vertex
+fn craft_vs(v: CraftVertIn, inst: CraftInstIn) -> CraftVsOut {
+    var out: CraftVsOut;
+    let fwd = normalize(inst.forward_focus.xyz);
+    let up_in = normalize(inst.up_sunlit.xyz);
+    let right = normalize(cross(fwd, up_in));
+    let up = normalize(cross(right, fwd));
+
+    let s = inst.pos_scale.w;
+    let local_p = v.position * s;
+    let world_p = inst.pos_scale.xyz + right * local_p.x + fwd * local_p.y + up * local_p.z;
+    let world_n = normalize(right * v.normal.x + fwd * v.normal.y + up * v.normal.z);
+
+    out.clip_pos = frame.view_proj * vec4<f32>(world_p, 1.0);
+    out.world_rel_pos = world_p;
+    out.world_normal = world_n;
+    out.mat_uv = v.mat_uv;
+    out.tint_sunlit = vec4<f32>(inst.tint_phase.rgb, inst.up_sunlit.w);
+    out.focus_phase = vec2<f32>(inst.forward_focus.w, inst.tint_phase.w);
+    return out;
+}
+
+@fragment
+fn craft_fs(in: CraftVsOut) -> @location(0) vec4<f32> {
+    let n = normalize(in.world_normal);
+    let v = normalize(-in.world_rel_pos);
+    let l = normalize(frame.sun_dir_time.xyz);
+    let t = frame.sun_dir_time.w;
+    let mat_id = in.mat_uv.x;
+    let uv = in.mat_uv.yz;
+    let sunlit = clamp(in.tint_sunlit.w, 0.25, 1.0);
+    let focus_boost = in.focus_phase.x;
+    let phase_seed = in.focus_phase.y;
+
+    let ndotl = max(dot(n, l), 0.0);
+    let ndotv = clamp(abs(dot(n, v)), 0.0, 1.0);
+    let h_vec = normalize(l + v);
+    let ndoth = max(dot(n, h_vec), 0.0);
+    // Realistic blue Earthshine fill from the planet below so backlit/umbra spacecraft read crisply!
+    let earthshine = vec3<f32>(0.16, 0.28, 0.48) * (0.28 + 0.42 * max(-dot(n, l), 0.0));
+
+    var base_col = vec3<f32>(0.88, 0.90, 0.94);
+    var spec_pow = 36.0;
+    var spec_str = 0.55;
+    var spec_tint = vec3<f32>(1.0);
+    var emissive = vec3<f32>(0.0);
+
+    if (mat_id < 0.5) {
+        // 0: White aerospace thermal blanket / airliner composite fuselage & wings
+        base_col = mix(vec3<f32>(0.90, 0.92, 0.95), in.tint_sunlit.rgb, 0.16);
+        spec_pow = 42.0;
+        spec_str = 0.55;
+    } else if (mat_id < 1.5) {
+        // 1: Brushed titanium / aluminum structural truss, bus, turbofan cowling
+        base_col = mix(vec3<f32>(0.64, 0.68, 0.74), in.tint_sunlit.rgb, 0.22);
+        spec_pow = 72.0;
+        spec_str = 1.05;
+        spec_tint = vec3<f32>(0.92, 0.95, 1.0);
+    } else if (mat_id < 2.5) {
+        // 2: Golden-sapphire photovoltaic solar cell array with crisp cell grid!
+        let gx = abs(fract(uv.x * 8.0) - 0.5);
+        let gy = abs(fract(uv.y * 18.0) - 0.5);
+        let grid_line = smoothstep(0.42, 0.48, max(gx, gy));
+        let gold_cell = vec3<f32>(0.82, 0.58, 0.16);
+        let blue_cell = vec3<f32>(0.10, 0.22, 0.56);
+        // Space stations carry iconic Kapton golden solar wings; LEO/MEO/GEO show sapphire-gold glint
+        let cell_base = mix(blue_cell, gold_cell, smoothstep(0.55, 0.95, in.tint_sunlit.r));
+        base_col = mix(cell_base, vec3<f32>(0.95, 0.85, 0.55), grid_line * 0.45);
+        spec_pow = 96.0;
+        spec_str = 1.45;
+        spec_tint = vec3<f32>(1.0, 0.86, 0.48);
+    } else if (mat_id < 3.5) {
+        // 3: Dark carbon / optical telescope aperture / cockpit windscreen / turbofan intake
+        base_col = vec3<f32>(0.05, 0.07, 0.10);
+        spec_pow = 110.0;
+        spec_str = 0.95;
+    } else if (mat_id < 4.5) {
+        // 4: Port RED aviation navigation light
+        base_col = vec3<f32>(1.0, 0.10, 0.08);
+        emissive = vec3<f32>(2.8, 0.18, 0.10);
+    } else if (mat_id < 5.5) {
+        // 5: Starboard GREEN aviation navigation light
+        base_col = vec3<f32>(0.10, 1.0, 0.28);
+        emissive = vec3<f32>(0.14, 2.8, 0.45);
+    } else {
+        // 6: Pulsing aviation WHITE anti-collision strobe / Hall-effect cyan ion thruster glow
+        let pulse = smoothstep(0.68, 0.98, sin(t * 7.5 + phase_seed * 6.283));
+        base_col = vec3<f32>(0.65, 0.94, 1.0);
+        emissive = mix(vec3<f32>(0.35, 0.85, 1.4), vec3<f32>(2.8, 2.9, 3.0), pulse);
+    }
+
+    let fres = pow(1.0 - ndotv, 3.5);
+    let direct = base_col * (ndotl * 1.65 * sunlit + 0.14) + spec_tint * (pow(ndoth, spec_pow) * spec_str * sunlit * (0.35 + 0.65 * ndotl));
+    let rim = in.tint_sunlit.rgb * fres * (0.28 + 0.85 * focus_boost);
+    let lit = direct + base_col * earthshine + rim + emissive;
+    return vec4<f32>(aces_tonemap(lit), 1.0);
 }

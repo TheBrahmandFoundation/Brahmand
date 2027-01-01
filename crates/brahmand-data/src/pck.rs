@@ -53,7 +53,35 @@ impl IauRotationModel {
             }
         }
 
-        (ra * DEG_TO_RAD, dec * DEG_TO_RAD, (w % 360.0) * DEG_TO_RAD)
+        (
+            ra * DEG_TO_RAD,
+            dec * DEG_TO_RAD,
+            w.rem_euclid(360.0) * DEG_TO_RAD,
+        )
+    }
+
+    /// Evaluate the body's unit IAU north-pole vector in `ICRF (J2000)` at `et_tdb_seconds`.
+    pub fn pole_icrf_unit(&self, et_tdb_seconds: f64, nut_prec_angles_deg: &[[f64; 3]]) -> [f64; 3] {
+        let (alpha, delta, _) = self.evaluate_rad(et_tdb_seconds, nut_prec_angles_deg);
+        let (sd, cd) = delta.sin_cos();
+        let (sa, ca) = alpha.sin_cos();
+        [cd * ca, cd * sa, sd]
+    }
+
+    /// Right-hand spin angular velocity unit vector in `ICRF` (`+pole` for `Wdot >= 0`, `-pole` for `Wdot < 0`).
+    /// For Venus (`Wdot < 0`) and Uranus (`Wdot < 0`), this points opposite the IAU north pole (`177.36°` & `97.77°`
+    /// obliquity); for Pluto (`Wdot > 0`, IAU south-pointing positive pole), it points along its south-pointing pole (`122.5°`).
+    pub fn spin_axis_icrf_unit(
+        &self,
+        et_tdb_seconds: f64,
+        nut_prec_angles_deg: &[[f64; 3]],
+    ) -> [f64; 3] {
+        let p = self.pole_icrf_unit(et_tdb_seconds, nut_prec_angles_deg);
+        if self.pm_deg[1] < 0.0 {
+            [-p[0], -p[1], -p[2]]
+        } else {
+            p
+        }
     }
 
     /// Compute the exact 3x3 orthogonal rotation matrix transforming vectors from `ICRF (J2000)`
@@ -276,13 +304,21 @@ fn extract_naif_numeric_assignments(text: &str) -> Result<BTreeMap<String, Vec<f
         if i >= bytes.len() {
             break;
         }
-        // Read key up to '='
+        // Read key up to '=' or '+=' (NAIF SPICE: '=' replaces previous values; '+=' appends!)
         let key_start = i;
-        while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
+        while i < bytes.len()
+            && bytes[i] != b'='
+            && bytes[i] != b'+'
+            && !bytes[i].is_ascii_whitespace()
+        {
             i += 1;
         }
         let key = cleaned[key_start..i].trim().to_string();
+        let mut is_append = false;
         while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'+') {
+            if bytes[i] == b'+' {
+                is_append = true;
+            }
             i += 1;
         }
         if i >= bytes.len() || bytes[i] != b'=' {
@@ -330,7 +366,11 @@ fn extract_naif_numeric_assignments(text: &str) -> Result<BTreeMap<String, Vec<f
             }
         }
         if !key.is_empty() && !nums.is_empty() {
-            map.entry(key).or_default().extend(nums);
+            if is_append {
+                map.entry(key).or_default().extend(nums);
+            } else {
+                map.insert(key, nums);
+            }
         }
     }
     Ok(map)
