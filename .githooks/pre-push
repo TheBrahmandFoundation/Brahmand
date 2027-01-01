@@ -69,7 +69,8 @@ if [[ "$repo_root" =~ /PuliyanmakkalShotokanKarate(/|$) ]]; then
   scan_mode="private"
 
 # 2b. Category 2 strictly-private AI & OS: OmegaFoundation/{Omega,Ava,AvaCore} (+ Pi 5 for Omega) ONLY
-elif [[ "$repo_root" =~ /Omega(/|$) ]]; then
+#     NOTE: /Omega/Repositories/Website is a physically air-gapped PUBLIC showcase (handled in 2f under scan_mode="oss").
+elif [[ "$repo_root" =~ /Omega/Repositories/Omega(/|$) || "$repo_root" =~ /Omega$ ]]; then
   if [[ ! "$remote_url" =~ ((github\.com|github-innvt)[:/]OmegaFoundation/Omega(\.git)?$|omega\.tailead2ef\.ts\.net) ]]; then
     echo "[ZERO-LEAK BLOCK] Strictly-Private Omega workspace ($repo_root) may push ONLY to OmegaFoundation/Omega or Pi 5 omega.tailead2ef.ts.net (got: $remote_url)!" >&2
     exit 1
@@ -233,6 +234,9 @@ else
   elif [[ "$repo_root" =~ /JiranKurian/Repositories/(Website|App)(/|$) ]]; then
     expected_oss_re='(github\.com|github-innvt)[:/]jirankurian/jirankurian\.in(\.git)?$'
     expected_oss_label='jirankurian/jirankurian.in'
+  elif [[ "$repo_root" =~ /Omega/Repositories/Website(/|$) ]]; then
+    expected_oss_re='(github\.com|github-innvt)[:/]OmegaFoundation/Omega-Website(\.git)?$'
+    expected_oss_label='OmegaFoundation/Omega-Website'
   elif [[ "$repo_root" =~ /Innvt/Repositories/Home(/|$) ]]; then
     expected_oss_re='(github\.com|github-innvt)[:/]InnvtFoundation/Innvt(\.git)?$'
     expected_oss_label='InnvtFoundation/Innvt'
